@@ -1,7 +1,7 @@
 
 import {Position, HasPos, CQQError, EOF, PrefixOperator, PostfixOperator, BinaryOperator, SYMBOLS, CQQSymbol, KEYWORDS, BasicKeyword} from './base.js';
 import {ByteArray, Region} from './memory.js';
-import {t, Type, Value, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, VariableData, Scope, a} from './types.js';
+import {t, Type, Value, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, AnyVariableData, TemplateFunctionData, AnyFunctionData, Scope, a} from './types.js';
 
 
 type Matcher = 
@@ -218,6 +218,24 @@ export class Parser extends BaseParser {
         this.globalRegion = globalRegion;
     }
 
+    operator(token: KeywordToken | SymbolToken): a.Identifier;
+    operator(pos: HasPos, op: string): a.Identifier;
+    operator(value: KeywordToken | SymbolToken | HasPos, op?: string): a.Identifier {
+        if (op !== undefined) {
+            return {
+                pos: value.pos,
+                type: 'identifier',
+                name: `operator ${op}`,
+            };
+        } else {
+            return {
+                pos: value.pos,
+                type: 'identifier',
+                name: `operator ${(value as KeywordToken | SymbolToken).value}`,
+            };
+        }
+    }
+
     implicitCast(expr: a.Expression, type: Type): a.Expression {
         // todo: implicit casting logic
     }
@@ -270,10 +288,17 @@ export class Parser extends BaseParser {
         };
     }
 
-    overloadCall(pos: HasPos, func: a.Identifier, args: (a.Expression | KeywordArgument)[]) {
-        let overloads = this.scope.getFunction(func.name);
+    callTemplate(pos: HasPos, data: TemplateFunctionData) {
+
+    }
+
+    callName(pos: HasPos, func: a.Identifier, args: (a.Expression | KeywordArgument)[]) {
+        let overloads = this.scope.get(func.name);
         if (overloads === undefined) {
             this.error(func, `Function '${func.name}' is not defined`);
+        }
+        if (!Array.isArray(overloads)) {
+            this.error(func, `Identifier '${func.name}' is not a function`);
         }
         for (let value of overloads) {
             try {
@@ -294,9 +319,9 @@ export class Parser extends BaseParser {
         }
         this.error(pos, `No overload found for function '${func.name}' with arguments ${args.map(arg => {
             if (arg.type === 'keyword-argument') {
-                return `${arg.name} = ${t.toString(arg.value.exprType)}`;
+                return `${arg.name} = ${t.typeToString(arg.value.exprType)}`;
             } else {
-                return t.toString(arg.exprType);
+                return t.typeToString(arg.exprType);
             }
         }).join(', ')}`);
     }
@@ -310,18 +335,32 @@ export class Parser extends BaseParser {
         };
     }
 
-    identifierExpression(): a.IdentifierExpression {
+    functionIdentifierExpression(token: IdentifierToken, value: AnyFunctionData[]): a.Expression {
+
+    }
+
+    variableIdentifierExpression(token: IdentifierToken, value: AnyVariableData): a.Expression {
+        if (!value.template) {
+            return {
+                pos: token.pos,
+                type: 'identifier-expression',
+                exprType: t.reference(value.type),
+                name: token.name,
+            };
+        }
+    }
+
+    identifierExpression(): a.Expression {
         let token = this.eat('identifier');
-        let variable = this.scope.get(token.name);
-        if (variable === undefined) {
+        let value = this.scope.get(token.name);
+        if (value === undefined) {
             this.error(token, `Variable '${token.name}' is not defined`);
         }
-        return {
-            pos: token.pos,
-            type: 'identifier-expression',
-            exprType: t.reference(variable.type),
-            name: token.name,
-        };
+        if (Array.isArray(value)) {
+            return this.functionIdentifierExpression(token, value);
+        } else {
+            return this.variableIdentifierExpression(token, value);
+        }
     }
 
     numberLiteralExpression(): a.ValueExpression {
@@ -344,10 +383,6 @@ export class Parser extends BaseParser {
         };
     }
 
-    readonly KEYWORD_LITERAL_VALUES: {[key: string]: Value} = {
-        'never': {type: t.meta.never, value: 'todo: fill in'},
-    };
-
     primaryExpression(): a.Expression {
         if (this.match('identifier')) {
             return this.identifierExpression();
@@ -360,63 +395,15 @@ export class Parser extends BaseParser {
             let out = this.expression();
             this.eat(')');
             return out;
-        } else if (this.match('keyword')) {
-            let token = this.peek<'keyword'>();
-            if (token.value in this.KEYWORD_LITERAL_VALUES) {
-                this.advance();
-                let value = this.KEYWORD_LITERAL_VALUES[token.value];
-                return {
-                    pos: token.pos,
-                    type: 'value-expression',
-                    exprType: value.type,
-                    value: value.value,
-                }
-            } else {
-                this.error(undefined, `Invalid primary expression`);
-            }
         } else {
             this.error(undefined, `Invalid primary expression`);
         }
     }
 
-    operator(token: KeywordToken | SymbolToken): a.Identifier;
-    operator(pos: HasPos, op: string): a.Identifier;
-    operator(value: KeywordToken | SymbolToken | HasPos, op?: string): a.Identifier {
-        if (op !== undefined) {
-            return {
-                pos: value.pos,
-                type: 'identifier',
-                name: `operator ${op}`,
-            };
-        } else {
-            return {
-                pos: value.pos,
-                type: 'identifier',
-                name: `operator ${(value as KeywordToken | SymbolToken).value}`,
-            };
-        }
-    }
-
-    mutVolatilePrefixExpression(): a.Expression {
-        let ops: PrefixOperatorToken[] = [];
-        while (this.match(['mut', 'volatile'])) {
-            ops.unshift(this.advance<PrefixOperator>());
-        }
+    callIndexMemberExpression(): a.Expression {
         let out = this.primaryExpression();
-        for (let op of ops) {
-            out = this.overloadCall(op, this.operator(op), [out]);
-        }
-        return out;
-    }
-
-    postfixCallIndexMemberExpression(): a.Expression {
-        let out = this.mutVolatilePrefixExpression();
         while (true) {
-            if (this.match(['*', '&', '?'])) {
-                // normal postfix operator
-                let op = this.advance<PostfixOperator>();
-                out = this.overloadCall(op, this.operator(op), [out]);
-            } else if (this.match('[')) {
+            if (this.match('[')) {
                 // index expression
                 let op = this.advance();
                 let args: a.Expression[] = [out];
@@ -433,7 +420,7 @@ export class Parser extends BaseParser {
                     }
                 }
                 this.eat(']');
-                out = this.overloadCall(op, this.operator(op, '[]'), [out]);
+                out = this.callName(op, this.operator(op, '[]'), [out]);
             } else if (this.match('(')) {
                 // function call
                 let op = this.advance();
@@ -466,11 +453,36 @@ export class Parser extends BaseParser {
                 out = this.call(op, out, args);
             } else if (this.match(['.', '->', '::'])) {
                 let op = this.advance<BinaryOperator>();
-                let right = this.mutVolatilePrefixExpression();
-                out = this.overloadCall(op, this.operator(op), [out, right]);
+                let right = this.primaryExpression();
+                out = this.callName(op, this.operator(op), [out, right]);
             } else {
                 break;
             }
+        }
+        return out;
+    }
+
+    mutVolatilePrefixExpression(): a.Expression {
+        let ops: PrefixOperatorToken[] = [];
+        while (this.match(['mut', 'volatile'])) {
+            ops.unshift(this.advance<PrefixOperator>());
+        }
+        let out = this.callIndexMemberExpression();
+        for (let op of ops) {
+            out = this.callName(op, this.operator(op), [out]);
+        }
+        return out;
+    }
+
+    postfixExpression(): a.Expression {
+        let out = this.mutVolatilePrefixExpression();
+        while (true) {
+            if (!this.match(['*', '&', '?'])) {
+                break;
+            }
+            // normal postfix operator
+            let op = this.advance<PostfixOperator>();
+            out = this.callName(op, this.operator(op), [out]);
         }
         return out;
     }
@@ -482,7 +494,7 @@ export class Parser extends BaseParser {
         }
         let out = this.primaryExpression();
         for (let op of ops) {
-            out = this.overloadCall(op, this.operator(op), [out]);
+            out = this.callName(op, this.operator(op), [out]);
         }
         return out;
     }
@@ -492,7 +504,7 @@ export class Parser extends BaseParser {
         while (this.match(['..<', '..='])) {
             let op = this.advance<BinaryOperator>();
             let right = this.nonMutVolatilePrefixExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -502,7 +514,7 @@ export class Parser extends BaseParser {
         while (this.match(['*', '/', '%'])) {
             let op = this.advance<BinaryOperator>();
             let right = this.rangeBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -512,7 +524,7 @@ export class Parser extends BaseParser {
         while (this.match(['+', '-'])) {
             let op = this.advance<BinaryOperator>();
             let right = this.mulDivModBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -522,7 +534,7 @@ export class Parser extends BaseParser {
         while (this.match(['<<', '>>'])) {
             let op = this.advance<BinaryOperator>();
             let right = this.addSubBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -532,7 +544,7 @@ export class Parser extends BaseParser {
         while (this.match(['<', '<=', '>', '>='])) {
             let op = this.advance<BinaryOperator>();
             let right = this.shiftBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -542,7 +554,7 @@ export class Parser extends BaseParser {
         while (this.match(['==', '!=', '~=', '~!='])) {
             let op = this.advance<BinaryOperator>();
             let right = this.relationalBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -552,7 +564,7 @@ export class Parser extends BaseParser {
         while (this.match('&')) {
             let op = this.advance<BinaryOperator>();
             let right = this.equalityBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -562,7 +574,7 @@ export class Parser extends BaseParser {
         while (this.match('^')) {
             let op = this.advance<BinaryOperator>();
             let right = this.bitwiseANDBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -572,7 +584,7 @@ export class Parser extends BaseParser {
         while (this.match('|')) {
             let op = this.advance<BinaryOperator>();
             let right = this.bitwiseXORBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -582,7 +594,7 @@ export class Parser extends BaseParser {
         while (this.match('&&')) {
             let op = this.advance<BinaryOperator>();
             let right = this.bitwiseORBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -592,7 +604,7 @@ export class Parser extends BaseParser {
         while (this.match('^^')) {
             let op = this.advance<BinaryOperator>();
             let right = this.logicalANDBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -602,7 +614,7 @@ export class Parser extends BaseParser {
         while (this.match('||')) {
             let op = this.advance<BinaryOperator>();
             let right = this.logicalXORBinaryExpression();
-            left = this.overloadCall(op, this.operator(op), [left, right]);
+            left = this.callName(op, this.operator(op), [left, right]);
         }
         return left;
     }
@@ -616,7 +628,7 @@ export class Parser extends BaseParser {
         let ifTrue = this.expression();
         this.eat(':');
         let ifFalse = this.expression();
-        return this.overloadCall(op, this.operator(op, '?:'), [condition, ifTrue, ifFalse]);
+        return this.callName(op, this.operator(op, '?:'), [condition, ifTrue, ifFalse]);
     }
 
     expression(): a.Expression {
@@ -626,7 +638,7 @@ export class Parser extends BaseParser {
         }
         let op = this.advance<BinaryOperator>();
         let right = this.expression();
-        return this.overloadCall(op, this.operator(op, '?:'), [left, right]);
+        return this.callName(op, this.operator(op, '?:'), [left, right]);
     }
 
 }

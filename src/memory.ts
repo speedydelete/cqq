@@ -337,12 +337,18 @@ export class ByteArray {
     readonly view: DataView<ArrayBuffer>;
 
     constructor(length: number);
+    constructor(data: number[]);
     constructor(__internal_do_not_use_this_constructor: ByteArray | ArrayBuffer, offset: number, length: number);
-    constructor(value: number | ByteArray | ArrayBuffer, offset: number = 0, length: number = 0) {
+    constructor(value: number | number[] | ByteArray | ArrayBuffer, offset: number = 0, length: number = 0) {
         if (typeof value === 'number') {
             this.buffer = new ArrayBuffer(value);
             liveAllocations.add(new WeakRef(this.buffer));
             length = value;
+        } else if (Array.isArray(value)) {
+            this.buffer = new ArrayBuffer(value.length);
+            liveAllocations.add(new WeakRef(this.buffer));
+            length = value.length;
+            (new Uint8Array(this.buffer)).set(value);
         } else if (value instanceof ByteArray) {
             this.buffer = value.buffer;
             offset += value.offset;

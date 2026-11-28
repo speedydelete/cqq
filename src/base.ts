@@ -191,14 +191,12 @@ export type CQQSymbol = typeof SYMBOLS extends Set<infer T> ? T : never;
 
 export const KEYWORDS = new Set([
     // literals
-    'true', 'false', 'null',
-    'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
+    // 'null', 'false', 'true',
+    // 'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
     // operators
     'mut', 'volatile', 'decltype', 'typeof', 
     // declarations
-    'struct', 'union', 'enum', 'class', 'namespace', 'template', 'operator',
-    // declaration qualifiers
-    'const', 'inline', 'alignas',
+    'struct', 'union', 'enum', 'class', 'namespace', 'template', 'operator', 'const',
     // control flow
     'if', 'else', 'for', 'while', 'break', 'continue', 'match',
     // modules

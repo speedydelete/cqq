@@ -2,7 +2,7 @@
 import {Decimal} from 'decimal.js';
 
 import {deepCopy, Position, EOF, CQQSymbol, Keyword} from './base.js';
-import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, ByteArray, Region} from './memory.js';
+import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, ByteArray} from './memory.js';
 
 
 export namespace t {
@@ -758,27 +758,26 @@ export namespace t {
         return value.split('\n').map(line => `    ${line}`).join('\n');
     }
 
-    // Never | Void | Bool | Int | Uint | Float16 | Float32 | Float64 | ComptimeNumber | Pointer | Reference | Array | Function | Struct | Union | Slice | Sum | Enum
-    export function toString(type: Type, depth: number = 0, _ignoreName: boolean = true): string {
-        if (type.name !== undefined && !_ignoreName) {
+    function _typeToString(type: Type, depth: number, ignoreName: boolean): string {
+        if (type.name !== undefined && !ignoreName) {
             if (depth <= 0) {
                 return type.name.name;
             } else {
-                return toString(type, depth - 1, true);
+                return _typeToString(type, depth - 1, true);
             }
         }
         if (type.type === 'never') {
             return 'never';
         } else if (type.type === 'function') {
-            return `(${toString(type.returnType, depth - 1, false)}(${type.params.map(param => {
-                let out = toString(param.type, depth - 1, false);
+            return `(${_typeToString(type.returnType, depth - 1, false)}(${type.params.map(param => {
+                let out = _typeToString(param.type, depth - 1, false);
                 if (param.name !== undefined) {
                     out += ` ${param.name}`;
                 }
                 return out;
             }).join(', ')}))`;
         } else if (type.type === 'reference') {
-            return `${toString(type, depth - 1, false)}&`;
+            return `${_typeToString(type, depth - 1, false)}&`;
         }
         let out: string;
         if (type.type === 'void' || type.type === 'bool' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64' || type.type === 'comptime_number') {
@@ -786,20 +785,20 @@ export namespace t {
         } else if (type.type === 'int' || type.type === 'uint') {
             out = `${type.type}${type.bits}`;
         } else if (type.type === 'pointer') {
-            out = `${toString(type, depth - 1, false)}*`;
+            out = `${_typeToString(type, depth - 1, false)}*`;
         } else if (type.type === 'array') {
-            out = `${toString(type, depth - 1, false)}[${type.len}]`;
+            out = `${_typeToString(type, depth - 1, false)}[${type.len}]`;
         } else if (type.type === 'struct') {
             out = `struct`;
             if (type.inheritsFrom.length > 0) {
-                out += ` extends ${type.inheritsFrom.map(value => toString(value.type, depth - 1, false)).join(', ')}`;
+                out += ` extends ${type.inheritsFrom.map(value => _typeToString(value.type, depth - 1, false)).join(', ')}`;
             }
             if (type.members.length === 0) {
                 out += ` {}`;
             } else {
                 out += ` {\n`;
                 for (let member of type.members) {
-                    out += `    ${indent(toString(member.type, depth - 1, false))}`;
+                    out += `    ${indent(_typeToString(member.type, depth - 1, false))}`;
                     if (member.name !== undefined) {
                         out += ` ${member.name}`;
                     }
@@ -810,15 +809,15 @@ export namespace t {
         } else if (type.type === 'union') {
             out = `union {\n`;
             for (let member of type.members) {
-                out += `    ${indent(toString(member.type, depth - 1, false))};\n`;
+                out += `    ${indent(_typeToString(member.type, depth - 1, false))};\n`;
             }
             out += '}';
         } else if (type.type === 'slice') {
-            out = `${toString(type.items, depth - 1, false)}[]`;
+            out = `${_typeToString(type.items, depth - 1, false)}[]`;
         } else if (type.type === 'sum') {
-            out = type.members.map(value => toString(value, depth - 1, false)).join('|');
+            out = type.members.map(value => _typeToString(value, depth - 1, false)).join('|');
         } else if (type.type === 'enum') {
-            out = `enum : ${toString(type.of, depth - 1, false)}`;
+            out = `enum : ${_typeToString(type.of, depth - 1, false)}`;
         } else {
             throw new Error(`Invalid type: '${type satisfies never}'`);
         }
@@ -829,6 +828,26 @@ export namespace t {
             out = `mut ${out}`;
         }
         return out;
+    }
+
+    export function typeToString(type: Type, depth: number = 0): string {
+        return _typeToString(type, depth, true);
+    }
+
+    export let methods = new Map<string, a.FunctionDeclaration[]>();
+
+    export function getMethods(type: Type): a.FunctionDeclaration[] {
+        return methods.get(getKey(type)) ?? [];
+    }
+
+    export function addMethod(type: Type, method: a.FunctionDeclaration): void {
+        let key = getKey(type);
+        let value = methods.get(key);
+        if (value !== undefined) {
+            value.push(method);
+        } else {
+            methods.set(key, [method]);
+        }
     }
 
     export interface Value {
@@ -849,7 +868,7 @@ export namespace t {
         T extends t.Array ? AnyJSValueOfType[] :
         T extends t.Struct ? {[key: string]: AnyJSValueOfType} :
         T extends t.Union ? Value :
-        T extends t.Slice ? {ptr: ByteArray, len: bigint} :
+        T extends t.Slice ? ByteArray :
         T extends t.Sum ? Value :
         T extends t.Enum ? AnyJSValueOfType :
         never
@@ -935,7 +954,7 @@ export namespace t {
         _writeValue(out, type, value);
     }
 
-    export function createValue<T extends t.Object>(type: T, value: JSValueOfType<T>): Value {
+    export function value<T extends t.Object>(type: T, value: JSValueOfType<T>): Value {
         if (type.type === 'comptime_number') {
             if (!(value instanceof Decimal)) {
                 throw new Error(`Invalid JS value for writing to CQQ comptime_number type: '${value}' of type ${typeof value} (expected Decimal)`);
@@ -948,9 +967,16 @@ export namespace t {
         }
     }
 
-    export let methods = new Map<string, a.FunctionDeclaration[]>();
-    export function getMethods(type: Type): a.FunctionDeclaration[] {
-        return methods.get(getKey(type)) ?? [];
+    export function createObjectType(metaType: t.Struct, type: t.Object, data: {[key: string]: t.AnyJSValueOfType}): Value {
+        return t.value(metaType, {
+            'size': t.value(t.size, type.size),
+            'align': t.value(t.size, type.align),
+            'preferred_align': t.value(t.size, type.preferredAlign),
+            'mut': t.value(t.bool, type.mut),
+            'volatile': t.value(t.bool, type.volatile),
+            'value': type.value !== undefined ? t.value(t.meta.value, type.value) : undefined,
+            ...data,
+        });
     }
 
 }
@@ -1016,66 +1042,139 @@ export function tokenToString(token: Token | EOF): string {
 }
 
 
-export interface VariableData {
-    name: string;
-    type: t.Object;
-    region: Region;
-    const?: boolean;
-    value?: ByteArray;
+export interface AttributeData {
+    constexpr: boolean;
 }
 
-export interface FunctionData {
-    name: string;
-    type: t.Function;
-    region: Region;
-    const?: boolean;
-    value?: ByteArray;
+export interface TemplateParameter {
+    name?: string;
+    type: Type;
 }
+
+export interface VariableData {
+    pos: Position;
+    name: string;
+    template: false;
+    type: t.Object;
+    value: ByteArray | undefined;
+    attributes: AttributeData;
+}
+
+export interface TemplateVariableData {
+    pos: Position;
+    name: string;
+    template: true;
+    scope: Scope;
+    templateParams: TemplateParameter[];
+    type: Token[];
+    value: Token[];
+    attributes: AttributeData;
+}
+
+export type AnyVariableData = VariableData | TemplateVariableData;
+
+export interface FunctionData {
+    pos: Position;
+    name: string;
+    template: false;
+    type: t.Function;
+    attributes: AttributeData;
+}
+
+export interface TemplateFunctionData {
+    pos: Position;
+    name: string;
+    template: true;
+    scope: Scope;
+    templateParams: TemplateParameter[];
+    returnType: Token[];
+    params: Token[][];
+    value: Token[];
+    attributes: AttributeData;
+}
+
+export type AnyFunctionData = FunctionData | TemplateFunctionData;
+
+export type AnyIdentifierData = AnyVariableData[] | AnyFunctionData[];
 
 export class Scope {
 
     parent: Scope | undefined;
-    variables: Map<string, VariableData>;
-    functions: Map<string, FunctionData[]>;
-    region: Region;
+    variables: Map<string, AnyVariableData[]>;
+    doneTemplateVariables: Map<string, VariableData>;
+    functions: Map<string, AnyFunctionData[]>;
+    doneTemplateFunctions: Map<string, FunctionData>;
 
     constructor(parent?: Scope) {
         this.parent = parent;
         this.variables = new Map();
+        this.doneTemplateVariables = new Map();
         this.functions = new Map();
-        if (parent) {
-            this.region = new Region(parent.region);
-        } else {
-            this.region = new Region();
-        }
+        this.doneTemplateFunctions = new Map();
     }
 
-    get(name: string): VariableData | undefined {
-        let value = this.variables.get(name);
-        if (value) {
+    get(name: string): AnyIdentifierData | undefined {
+        let value: AnyIdentifierData | undefined = this.variables.get(name);
+        if (value !== undefined) {
             return value;
-        } else if (this.parent) {
+        }
+        value = this.functions.get(name);
+        if (value !== undefined) {
+            return value;
+        }
+        if (this.parent) {
             return this.parent.get(name);
         } else {
             return undefined;
         }
     }
 
-    set(name: string, value: VariableData): void {
-        this.variables.set(name, value);
+    addVariable(name: string, value: AnyVariableData): void {
+        let old = this.variables.get(name);
+        if (old !== undefined) {
+            old.push(value);
+        } else {
+            this.variables.set(name, [value]);
+        }
     }
 
-    getFunction(name: string): FunctionData[] | undefined {
-        return this.functions.get(name);
+    getDoneTemplateVariable(name: string): VariableData | undefined {
+        let value = this.doneTemplateVariables.get(name);
+        if (value) {
+            return value;
+        } else if (this.parent) {
+            return this.parent.getDoneTemplateVariable(name);
+        } else {
+            return undefined;
+        }
     }
 
-    addFunction(name: string, value: FunctionData): void {
+    addDoneTemplateVariable(name: string, value: VariableData): void {
+        this.doneTemplateVariables.set(name, value);
+    }
+
+    addFunction(name: string, value: AnyFunctionData): void {
         let old = this.functions.get(name);
         if (old !== undefined) {
             old.push(value);
         } else {
             this.functions.set(name, [value]);
         }
+    }
+
+    getDoneTemplateFunction(name: string): FunctionData | undefined {
+        let value = this.doneTemplateFunctions.get(name);
+        if (value) {
+            return value;
+        } else if (this.parent) {
+            return this.parent.getDoneTemplateFunction(name);
+        } else {
+            return undefined;
+        }
+    }
+
+    addDoneTemplateFunction(name: string, value: FunctionData): void {
+        this.doneTemplateFunctions.set(name, value);
     }
 
 }
