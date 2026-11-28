@@ -15,6 +15,7 @@ function addConcreteVariable<T extends t.Object>(name: string, type: T, value: t
     intrinsics.addVariable(name, {
         pos: INTRINSIC_POS,
         name,
+        function: false,
         template: false,
         type,
         value: t.value(type, value).value,

@@ -335,11 +335,14 @@ export class Parser extends BaseParser {
         };
     }
 
-    functionIdentifierExpression(token: IdentifierToken, value: AnyFunctionData[]): a.Expression {
+    functionIdentifierExpression(token: IdentifierToken, data: AnyFunctionData[]): a.Expression {
 
     }
 
-    variableIdentifierExpression(token: IdentifierToken, value: AnyVariableData): a.Expression {
+    variableIdentifierExpression(token: IdentifierToken, data: AnyVariableData[]): a.Expression {
+        for (let value of data) {
+
+        }
         if (!value.template) {
             return {
                 pos: token.pos,
@@ -352,14 +355,14 @@ export class Parser extends BaseParser {
 
     identifierExpression(): a.Expression {
         let token = this.eat('identifier');
-        let value = this.scope.get(token.name);
-        if (value === undefined) {
+        let data = this.scope.get(token.name);
+        if (data === undefined) {
             this.error(token, `Variable '${token.name}' is not defined`);
         }
-        if (Array.isArray(value)) {
-            return this.functionIdentifierExpression(token, value);
+        if (data[0].function) {
+            return this.functionIdentifierExpression(token, data as AnyFunctionData[]);
         } else {
-            return this.variableIdentifierExpression(token, value);
+            return this.variableIdentifierExpression(token, data as AnyVariableData[]);
         }
     }
 

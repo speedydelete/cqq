@@ -1054,6 +1054,7 @@ export interface TemplateParameter {
 export interface VariableData {
     pos: Position;
     name: string;
+    function: false;
     template: false;
     type: t.Object;
     value: ByteArray | undefined;
@@ -1063,6 +1064,7 @@ export interface VariableData {
 export interface TemplateVariableData {
     pos: Position;
     name: string;
+    function: false;
     template: true;
     scope: Scope;
     templateParams: TemplateParameter[];
@@ -1076,7 +1078,8 @@ export type AnyVariableData = VariableData | TemplateVariableData;
 export interface FunctionData {
     pos: Position;
     name: string;
-    template: false;
+    function: true;
+    template: true;
     type: t.Function;
     attributes: AttributeData;
 }
@@ -1084,6 +1087,7 @@ export interface FunctionData {
 export interface TemplateFunctionData {
     pos: Position;
     name: string;
+    function: true;
     template: true;
     scope: Scope;
     templateParams: TemplateParameter[];
