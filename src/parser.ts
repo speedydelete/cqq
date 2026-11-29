@@ -1,7 +1,7 @@
 
 import {Position, HasPos, CQQError, EOF, PrefixOperator, PostfixOperator, BinaryOperator, SYMBOLS, CQQSymbol, KEYWORDS, BasicKeyword} from './base.js';
-import {ByteArray, Region} from './memory.js';
-import {t, Type, Value, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, AnyVariableData, TemplateFunctionData, AnyFunctionData, Scope, a} from './types.js';
+import {ByteArray} from './memory.js';
+import {t, Type, Value, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, AnyVariableData, TemplateFunctionData, AnyFunctionData, Scope, a, runConstantExpression} from './types.js';
 
 
 type Matcher = 
@@ -12,6 +12,8 @@ type Matcher =
     | `identifier ${string}`
     | Matcher[]
 ;
+
+type NonEOFMatcher = Exclude<Matcher, EOF>;
 
 type MatcherReturnType<T extends Matcher> =
     T extends EOF ? EOF :
@@ -192,7 +194,7 @@ export class BaseParser {
         throw new Error(`Expected ${matcherToString(matcher)}, got ${tokenToString(token)}`);
     }
 
-    eat<T extends Exclude<Matcher, EOF>>(matcher: T): MatcherReturnType<T> {
+    eat<T extends NonEOFMatcher>(matcher: T): MatcherReturnType<T> {
         this.expect(matcher);
         return this.advance<T>();
     }
@@ -200,22 +202,53 @@ export class BaseParser {
 }
 
 
-interface KeywordArgument {
-    pos: Position;
-    type: 'keyword-argument';
-    name: a.Identifier;
-    value: a.Expression;
-}
-
 export class Parser extends BaseParser {
 
     scope: Scope;
-    globalRegion: Region;
 
-    constructor(tokens: Token[], scope: Scope, globalRegion: Region) {
+    constructor(tokens: Token[], scope: Scope) {
         super(tokens);
         this.scope = scope;
-        this.globalRegion = globalRegion;
+    }
+
+    identifier(): a.Identifier {
+        let token = this.eat('identifier');
+        return {
+            pos: token.pos,
+            type: 'identifier',
+            name: token.name,
+        };
+    }
+
+    argumentList(end: NonEOFMatcher): a.Argument[] {
+        let out: a.Argument[] = [];
+        while (true) {
+            if (this.match(end)) {
+                this.advance();
+                break;
+            }
+            if (this.match('identifier', '=')) {
+                let name = this.identifier();
+                let token = this.advance();
+                let value = this.expression();
+                out.push({
+                    pos: token.pos,
+                    type: 'keyword-argument',
+                    name,
+                    value,
+                });
+            } else {
+                out.push(this.expression());
+            }
+            if (this.match(',')) {
+                this.advance();
+                continue;
+            } else {
+                this.eat(end);
+                break;
+            }
+        }
+        return out;
     }
 
     operator(token: KeywordToken | SymbolToken): a.Identifier;
@@ -240,26 +273,23 @@ export class Parser extends BaseParser {
         // todo: implicit casting logic
     }
 
-    call(pos: HasPos, funcValue: a.Expression, args: (a.Expression | KeywordArgument)[]): a.CallExpression {
-        let func = funcValue.exprType;
-        if (func.type !== 'function') {
-            throw new Error(`Overload is not a function`);
-        }
-        if (func.params.length < args.length) {
-            this.error(pos, `Too many arguments for function call (expected no more than ${func.params.length}, got ${args.length})`);
-        }
-        let outArgs: {[key: number]: a.Expression} = {};
+    validateCall(pos: HasPos, params: a.Parameter[], args: a.Argument[]): (a.Expression | undefined)[] {
+        // sparse array is used internally, it returns a non-sparse array though
+        let out: a.Expression[] = [];
         let posArgCount = 0;
+        if (args.length > params.length) {
+            this.error(pos, `Too many arguments provided`);
+        }
         for (let arg of args) {
             if (arg.type === 'keyword-argument') {
-                if (arg.name.name in outArgs) {
+                if (arg.name.name in out) {
                     this.error(arg, `Parameter ${arg.name.name} was provided twice`);
                 }
                 let found = false;
-                for (let i = 0; i < func.params.length; i++) {
-                    let param = func.params[i];
-                    if (param.name === arg.name.name) {
-                        outArgs[i] = arg.value;
+                for (let i = 0; i < params.length; i++) {
+                    let param = params[i];
+                    if (param.name.name === arg.name.name) {
+                        out[i] = arg.value;
                         found = true;
                         break;
                     }
@@ -268,17 +298,33 @@ export class Parser extends BaseParser {
                     this.error(arg, `Nonexistent parameter '${arg.name.name}'`);
                 }
             } else {
-                if (posArgCount >= func.params.length) {
+                if (posArgCount >= params.length) {
                     this.error(arg, `Too many arguments for function call`);
                 }
-                if (posArgCount in outArgs) {
-                    let param = func.params[posArgCount];
+                if (posArgCount in out) {
+                    let param = params[posArgCount];
                     this.error(arg, `Parameter ${param.name !== undefined ? `'${param.name}'` : posArgCount} was provided twice`);
                 }
-                outArgs[posArgCount] = arg;
+                out[posArgCount] = arg;
                 posArgCount++;
             }
         }
+        let realOut: (a.Expression | undefined)[] = [];
+        for (let i = 0; i < out.length; i++) {
+            realOut.push(out[i]);
+        }
+        return realOut;
+    }
+
+    call(pos: HasPos, funcValue: a.Expression, args: a.Argument[]): a.CallExpression {
+        let func = funcValue.exprType;
+        if (func.type !== 'function') {
+            throw new Error(`Overload is not a function`);
+        }
+        if (func.params.length < args.length) {
+            this.error(pos, `Too many arguments for function call (expected no more than ${func.params.length}, got ${args.length})`);
+        }
+        let outArgs = this.validateCall(pos, func.params, args);
         return {
             pos: pos.pos,
             type: 'call-expression',
@@ -292,7 +338,7 @@ export class Parser extends BaseParser {
 
     }
 
-    callName(pos: HasPos, func: a.Identifier, args: (a.Expression | KeywordArgument)[]) {
+    callName(pos: HasPos, func: a.Identifier, args: a.Argument[]) {
         let overloads = this.scope.get(func.name);
         if (overloads === undefined) {
             this.error(func, `Function '${func.name}' is not defined`);
@@ -326,30 +372,96 @@ export class Parser extends BaseParser {
         }).join(', ')}`);
     }
 
-    identifier(): a.Identifier {
-        let token = this.eat('identifier');
-        return {
-            pos: token.pos,
-            type: 'identifier',
-            name: token.name,
-        };
-    }
-
     functionIdentifierExpression(token: IdentifierToken, data: AnyFunctionData[]): a.Expression {
 
     }
 
     variableIdentifierExpression(token: IdentifierToken, data: AnyVariableData[]): a.Expression {
+        let nonTemplate: a.Expression | undefined = undefined;
         for (let value of data) {
-
+            if (!value.template) {
+                nonTemplate = {
+                    pos: token.pos,
+                    type: 'identifier-expression',
+                    exprType: t.reference(value.type),
+                    name: token.name,
+                };
+            }
         }
-        if (!value.template) {
-            return {
-                pos: token.pos,
-                type: 'identifier-expression',
-                exprType: t.reference(value.type),
-                name: token.name,
-            };
+        if (!this.match('<')) {
+            if (nonTemplate === undefined) {
+                this.error(token, `Variable '${token.name}' must be used as a template`);
+            }
+            return nonTemplate;
+        }
+        try {
+            let startPos = this.pos;
+            let lessThanSignToken = this.advance();
+            let args = this.argumentList('>');
+            for (let value of data) {
+                if (!value.template) {
+                    continue;
+                }
+                try {
+                    let data = this.validateCall(lessThanSignToken, value.templateParams, args).map(arg => arg === undefined ? undefined : runConstantExpression(arg));
+                    let templateName = `${value.name}<${data.map(arg => arg === undefined ? '' : arg.value.toString()).join(', ')}>`;
+                    let possibleOut = value.scope.getDoneTemplateVariable(templateName);
+                    if (possibleOut !== undefined) {
+                        return {
+                            pos: token.pos,
+                            type: 'identifier-expression',
+                            exprType: t.reference(possibleOut.type),
+                            name: templateName,
+                        };
+                    }
+                    let scope = new Scope(value.scope);
+                    let valueExpr = runConstantExpression((new Parser(value.value, scope)).nonMutVolatilePrefixExpression());
+                    let parser = new Parser(value.type, scope);
+                    // insert code to check for auto here
+                    let typeExpr = parser.nonMutVolatilePrefixExpression();
+                    let type = runConstantExpression(typeExpr).type;
+                    if (!t.isObject(type)) {
+                        this.error(typeExpr, `Variable type must be an object, not '${t.getKey(type)}'`);
+                    }
+                    value.scope.addDoneTemplateVariable(value.name, {
+                        pos: value.pos,
+                        name: value.name,
+                        function: false,
+                        template: false,
+                        type,
+                        value: valueExpr.value,
+                        attributes: value.attributes,
+                    });
+                    return {
+                        pos: token.pos,
+                        type: 'identifier-expression',
+                        exprType: t.reference(type),
+                        name: templateName,
+                    }
+                } catch (error) {
+                    if (error instanceof CQQError) {
+                        continue;
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+            this.pos = startPos;
+        } catch (error) {
+            if (error instanceof CQQError) {
+                if (nonTemplate !== undefined) {
+                    return nonTemplate;
+                } else {
+                    throw error;
+                }
+            } else {
+                throw error;
+            }
+        }
+        if (nonTemplate === undefined) {
+            this.error(token, `No template found that is compatible with the given arguments`);
+        } else {
+            return nonTemplate;
         }
     }
 
@@ -427,31 +539,7 @@ export class Parser extends BaseParser {
             } else if (this.match('(')) {
                 // function call
                 let op = this.advance();
-                let args: (a.Expression | KeywordArgument)[] = [];
-                while (true) {
-                    if (this.match(')')) {
-                        break;
-                    }
-                    if (this.match('identifier', '=')) {
-                        let name = this.identifier();
-                        let token = this.advance();
-                        let value = this.expression();
-                        args.push({
-                            pos: token.pos,
-                            type: 'keyword-argument',
-                            name,
-                            value,
-                        });
-                    } else {
-                        args.push(this.expression());
-                    }
-                    if (this.match(',')) {
-                        this.advance();
-                        continue;
-                    } else {
-                        break;
-                    }
-                }
+                let args = this.argumentList(')');
                 this.eat(')');
                 out = this.call(op, out, args);
             } else if (this.match(['.', '->', '::'])) {

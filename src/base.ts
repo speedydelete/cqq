@@ -196,7 +196,7 @@ export const KEYWORDS = new Set([
     // operators
     'mut', 'volatile', 'decltype', 'typeof', 
     // declarations
-    'struct', 'union', 'enum', 'class', 'namespace', 'template', 'operator', 'const',
+    'struct', 'union', 'enum', 'class', 'namespace', 'template', 'operator', 'auto', 'const',
     // control flow
     'if', 'else', 'for', 'while', 'break', 'continue', 'match',
     // modules

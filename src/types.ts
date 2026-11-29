@@ -1067,7 +1067,7 @@ export interface TemplateVariableData {
     function: false;
     template: true;
     scope: Scope;
-    templateParams: TemplateParameter[];
+    templateParams: a.Parameter[];
     type: Token[];
     value: Token[];
     attributes: AttributeData;
@@ -1090,7 +1090,7 @@ export interface TemplateFunctionData {
     function: true;
     template: true;
     scope: Scope;
-    templateParams: TemplateParameter[];
+    templateParams: a.Parameter[];
     returnType: Token[];
     params: Token[][];
     value: Token[];
@@ -1226,7 +1226,18 @@ export namespace a {
 
     export type Expression = IdentifierExpression | ValueExpression | MemberExpression | CallExpression | StatementExpression;
 
-    export type ExpressionNode = Expression;
+    // these nodes aren't used in the main AST but are used while parsing
+
+    export interface KeywordArgument {
+        pos: Position;
+        type: 'keyword-argument';
+        name: a.Identifier;
+        value: a.Expression;
+    }
+
+    export type Argument = a.Expression | KeywordArgument;
+
+    export type ExpressionNode = Expression | Argument;
 
     export interface BaseStatement<Type extends string> extends BaseNode<Type> {
         // empty
@@ -1248,15 +1259,16 @@ export namespace a {
         value: Expression | undefined;
     }
 
-    export interface FunctionParameter {
+    export interface Parameter {
         name: Identifier;
         type: Expression;
+        defaultValue: Expression | undefined;
     }
 
     export interface FunctionDeclaration extends BaseStatement<'function-declaration'> {
         name: Identifier;
         returnType: Expression;
-        params: FunctionParameter[];
+        params: Parameter[];
         body: BlockStatement;
     }
 
@@ -1265,5 +1277,10 @@ export namespace a {
     export type StatementNode = Statement;
 
     export type Node = Expression | Statement;
+
+}
+
+
+export function runConstantExpression(expr: a.Expression): Value {
 
 }

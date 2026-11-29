@@ -507,8 +507,6 @@ export class ByteArray {
         return ByteArray.fromString(value.toString());
     }
 
-    // non-data-manipulation methods
-
     slice(start: number = 0, end: number = -1): ByteArray {
         if (start < 0) {
             start += this.length;
@@ -533,6 +531,8 @@ export class ByteArray {
         }
     }
 
+    // non-data-manipulation methods
+
     [DEEP_COPY_SYMBOL](): ByteArray {
         let out = new ByteArray(this.length);
         out.setSlice(0, this);
@@ -541,6 +541,14 @@ export class ByteArray {
 
     [Symbol.iterator](): ArrayIterator<number> {
         return (new Uint8Array(this.buffer))[Symbol.iterator]();
+    }
+
+    toArray(): Uint8Array {
+        return new Uint8Array(this.buffer);
+    }
+
+    toString(): string {
+        return `[${this.toArray().join(',')}]`;
     }
 
     getPointerTo(offset: number): ByteArray {
