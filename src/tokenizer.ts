@@ -1,9 +1,7 @@
 
-import {Decimal} from 'decimal.js';
-
 import {Position, error, SYMBOLS, CQQSymbol, KEYWORDS, BasicKeyword, Keyword} from './base.js';
 import {dataLayout, ByteArray} from './memory.js';
-import {Token} from './types.js';
+import {t, Type, Value, Token} from './types.js';
 
 
 const IDENTIFIER_REGEX = /^\p{XID_Start}\p{XID_Continue}*$/u;
@@ -82,19 +80,87 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
     pos = structuredClone(pos);
     let string = parseStringLiteral(text);
     if (string !== false) {
-        return {pos, type: 'string-literal', value: string, raw: text};
+        let value = new Value(t.string, string);
+        return {
+            pos,
+            type: 'string-literal',
+            value,
+            raw: text,
+        };
     }
     if (text === ' ' || text === '\n' || text === '\t' || text === '\v' || text === '\f') {
         return 'whitespace';
     } else if (text.match(IDENTIFIER_REGEX)) {
         if (KEYWORDS.has(text as BasicKeyword) || text.match(/^((int|uint|float)\d+)$/)) {
-            return {pos, type: 'keyword', value: text as Keyword};
+            return {
+                pos,
+                type: 'keyword',
+                value: text as Keyword,
+            };
         } else {
-            return {pos, type: 'identifier', name: text};
+            return {
+                pos,
+                type: 'identifier',
+                name: text,
+            };
         }
     } else if (text.match(NUMBER_REGEX)) {
-        let value = Decimal(text.replaceAll(`'`, ''));
-        return {pos, type: 'number-literal', value, raw: text};
+        let raw = text;
+        let type: t.Number;
+        let match = text.match(/^(int|uint|float)(\d+)$/);
+        if (match) {
+            text = text.slice(0, -match[0].length);
+            let bits = Number(match[2]);
+            if (match[1] === 'int') {
+                type = t.int(bits);
+            } else if (match[1] === 'uint') {
+                type = t.uint(bits);
+            } else {
+                if (bits === 16) {
+                    type = t.float16;
+                } else if (bits === 32) {
+                    type = t.float32;
+                } else if (bits === 64) {
+                    type = t.float64;
+                } else {
+                    throw new Error(`Invalid number literal: '${raw}'`);
+                }
+            }
+        } else if (text.endsWith('size')) {
+            text = text.slice(0, -'size'.length);
+            type = t.size;
+        } else if (text.endsWith('ssize')) {
+            text = text.slice(0, -'ssize'.length);
+            type = t.ssize;
+        } else {
+            type = text.includes('.') ? t.float64 : t.int_;
+        }
+        let value: Value;
+        if (t.isFloating(type)) {
+            let num = Number(text);
+            if (Number.isNaN(num)) {
+                throw new Error(`Invalid number literal: '${raw}'`);
+            }
+            value = Value.create(type, num);
+        } else {
+            let num: bigint;
+            try {
+                num = BigInt(text);
+            } catch (error) {
+                if (error instanceof SyntaxError) {
+                    throw new Error(`Invalid number literal: '${raw}'`);
+                } else {
+                    throw error;
+                }
+            }
+            value = Value.create(type, num);
+        }
+        return {
+            pos,
+            type: 'number-literal',
+            value,
+            raw,
+        };
     } else if (text.match(CHARACTER_LITERAL_REGEX)) {
         text = text.slice(1, -1);
         let value: number;
@@ -109,9 +175,18 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
         if (value > (1n ** BigInt(i8.bits))) {
             error(pos, `Invalid character literal: ${text} (resolves to ${value} which is out of range of char)`);
         }
-        return {pos, type: 'number-literal', value: Decimal(value), raw: text};
+        return {
+            pos,
+            type: 'number-literal',
+            value: Value.create(t.char, value),
+            raw: text,
+        };
     } else if (SYMBOLS.has(text as CQQSymbol)) {
-        return {pos, type: 'symbol', value: text as CQQSymbol};
+        return {
+            pos,
+            type: 'symbol',
+            value: text as CQQSymbol,
+        };
     } else {
         return false;
     }

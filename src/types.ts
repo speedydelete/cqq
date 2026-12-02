@@ -1,8 +1,6 @@
 
-import {Decimal} from 'decimal.js';
-
 import {deepCopy, Position, EOF, CQQSymbol, Keyword} from './base.js';
-import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, ByteArray} from './memory.js';
+import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, bytesToString, ByteArray} from './memory.js';
 
 
 export namespace t {
@@ -57,6 +55,7 @@ export namespace t {
     export const never: Never = {
         type: 'never',
         _key: 'never',
+        name: undefined,
     };
 
     export interface Void extends BaseObject<'void'> {
@@ -66,6 +65,7 @@ export namespace t {
     export const void_: Void = {
         type: 'void',
         _key: 'void',
+        name: undefined,
         size: 0,
         align: 1,
         preferredAlign: 1,
@@ -81,6 +81,7 @@ export namespace t {
     export const bool: Bool = {
         type: 'bool',
         _key: 'bool',
+        name: undefined,
         size: i1.byteSize,
         align: i1.byteAlign,
         preferredAlign: i1.bytePreferredAlign,
@@ -99,6 +100,7 @@ export namespace t {
         return {
             type: 'int',
             _key: `int<${bits}>`,
+            name: undefined,
             size: data.byteSize,
             align: data.byteAlign,
             preferredAlign: data.bytePreferredAlign,
@@ -115,6 +117,7 @@ export namespace t {
         return {
             type: 'uint',
             _key: `uint<${bits}>`,
+            name: undefined,
             size: data.byteSize,
             align: data.byteAlign,
             preferredAlign: data.bytePreferredAlign,
@@ -147,21 +150,18 @@ export namespace t {
 
     export type Floating = Float16 | Float32 | Float64;
 
-    export function isFloating(type: Type): type is Floating {
-        return type.type === 'float16' || type.type === 'float32' || type.type === 'float64';
-    }
-
     const FLOAT_TYPE_DATA: {[K in FloatingTypeName]: BitTypeStorageData} = {
         'float16': dataLayout.floatingTypes[16],
         'float32': dataLayout.floatingTypes[32],
         'float64': dataLayout.floatingTypes[64],
     };
 
-    export function float<T extends FloatingTypeName>(type: T): BaseFloating<T> {
+    function float<T extends FloatingTypeName>(type: T): BaseFloating<T> {
         let data = FLOAT_TYPE_DATA[type];
         return {
             type,
             _key: type,
+            name: undefined,
             size: data.byteSize,
             align: data.byteAlign,
             preferredAlign: data.bytePreferredAlign,
@@ -171,28 +171,40 @@ export namespace t {
         };
     }
 
-    export interface ComptimeNumber extends BaseObject<'comptime_number'> {
-        // empty
+    export const float16 = float('float16');
+    export const float32 = float('float32');
+    export const float64 = float('float64');
+
+    export type Number = Integer | Floating;
+
+    export interface Auto extends BaseObject<'auto'> {
+        templateParam: ir.Identifier | undefined;
     }
 
-    export const comptimeNumber: ComptimeNumber = {
-        type: 'comptime_number',
-        _key: 'comptime_number',
+    export const auto: Auto = {
+        type: 'auto',
+        _key: 'auto',
+        name: undefined,
         size: 0,
         align: 0,
         preferredAlign: 0,
         mut: false,
         volatile: false,
+        templateParam: undefined,
+    };
+
+    export function getAutoForTemplateParam(param: ir.Identifier): Auto {
+        let out = structuredClone(auto);
+        out.templateParam = param;
+        return out;
     }
 
-    export type Number = Integer | Floating | ComptimeNumber;
-
-    export type Primitive = Never | Void | Bool | Number;
+    export type Primitive = Never | Void | Bool | Number | Auto;
     export type PrimitiveObject = Extract<Primitive, BaseObject<string>>;
 
-    // derived object types
+    // type property setting
 
-    export function setName<T extends Object>(type: T, file: string, name: string): T {
+    export function setName<T extends Type>(type: T, file: string, name: string): T {
         let out = deepCopy(type);
         out.name = {file, name};
         return out as T;
@@ -207,6 +219,12 @@ export namespace t {
     export function setVolatile<T extends Object>(type: T, mut: boolean): T {
         let out = deepCopy(type);
         out.mut = mut;
+        return out;
+    }
+
+    export function setValue<T extends Object>(type: T, value: Value<T>): T {
+        let out = deepCopy(type);
+        out.value = value.value;
         return out;
     }
 
@@ -236,6 +254,7 @@ export namespace t {
         return {
             type: 'pointer',
             _key: `(${getKey(type)})*`,
+            name: undefined,
             size: POINTERS.size,
             align: POINTERS.align,
             preferredAlign: POINTERS.preferredAlign,
@@ -245,14 +264,17 @@ export namespace t {
         };
     }
 
+    export type Referenceable = Object | Function;
+
     export interface Reference extends BaseType<'reference'> {
-        to: Object;
+        to: Referenceable;
     }
 
-    export function reference(type: Object): Reference {
+    export function reference(type: Referenceable): Reference {
         return {
             type: 'reference',
             _key: `(${getKey(type)})&`,
+            name: undefined,
             to: type,
         };;
     }
@@ -268,6 +290,7 @@ export namespace t {
         return {
             type: 'array',
             _key: `(${getKey(items)})[${len}]`,
+            name: undefined,
             size: itemSize * len,
             align: items.align,
             preferredAlign: items.preferredAlign,
@@ -279,11 +302,7 @@ export namespace t {
         };
     }
 
-    export interface Parameter {
-        type: Object;
-        name: string | undefined;
-        defaultValue: Value | undefined;
-    }
+    export type Parameter = ir.Parameter;
 
     export interface Function extends BaseType<'function'> {
         returnType: Object;
@@ -292,7 +311,7 @@ export namespace t {
 
     export function function_(returnType: Object, params: Parameter[]): Function {
         let key = `(${getKey(returnType)})(${params.map(param => {
-            let out = `(${getKey(param.type)})`;
+            let out = `(${getKey(param.paramType)})`;
             if (param.name) {
                 out += ` ${param.name}`;
             }
@@ -301,20 +320,21 @@ export namespace t {
         return {
             type: 'function',
             _key: key,
+            name: undefined,
             returnType,
             params,
         };;
     }
 
-    export interface StructMember {
-        type: Object;
+    export interface StructMember<T extends Object = Object> {
+        type: T;
         name?: string;
         value?: ByteArray;
         offset: number;
     };
 
     export interface Struct extends BaseObject<'struct'> {
-        inheritsFrom: StructMember[];
+        inheritsFrom: StructMember<Struct>[];
         members: StructMember[];
     }
 
@@ -380,7 +400,7 @@ export namespace t {
     }
 
     export function struct(inheritsFrom: Object[], members: ParamStructMember[]): Struct {
-        members = members.concat(inheritsFrom.map((type, i) => ({type, name: `#[extends ${i}]`})));
+        members = members.concat(inheritsFrom.map((type, i) => ({type, name: `extends ${i}`})));
         let layout = getStructLayout(members);
         let key = `struct {${layout.members.map(member => {
             let out = `#[offset ${member.offset}] (${getKey(member.type)})`;
@@ -392,18 +412,19 @@ export namespace t {
         return {
             type: 'struct',
             _key: key,
+            name: undefined,
             size: layout.size,
             align: layout.align,
             preferredAlign: layout.preferredAlign,
             mut: false,
             volatile: false,
-            inheritsFrom: layout.members.filter(member => member.name && member.name.startsWith('#[extends ')),
-            members: layout.members.filter(member => !(member.name && member.name.startsWith('#[extends '))),
+            inheritsFrom: layout.members.filter(member => member.name && member.name.startsWith('extends ')) as StructMember<Struct>[],
+            members: layout.members.filter(member => !(member.name && member.name.startsWith('extends '))),
         };
     }
 
     export function structHasHoles(type: Struct): boolean {
-        let members = type.inheritsFrom.concat(type.members);
+        let members = type.members.concat(type.inheritsFrom);
         members.sort((x, y) => x.offset - y.offset)
         let expected = 0;
         for (let member of members) {
@@ -475,6 +496,7 @@ export namespace t {
         return {
             type: 'union',
             _key: key,
+            name: undefined,
             size,
             align,
             preferredAlign,
@@ -486,35 +508,39 @@ export namespace t {
 
     export interface Slice extends BaseObject<'slice'> {
         items: Object;
+        itemSize: number;
         lenOffset: number;
         ptrOffset: number;
     }
 
     export function slice(items: Object): Slice {
+        let itemSize = Math.ceil(items.size / items.align) * items.align;
         let layout = getStructLayout([{type: size, name: 'len'}, {type: pointer(items), name: 'ptr'}]);
         let lenOffset = (layout.members.find(x => x.name === 'len') as StructMember).offset;
         let ptrOffset = (layout.members.find(x => x.name === 'ptr') as StructMember).offset;
         return {
             type: 'slice',
             _key: `(${getKey(items)})[]`,
+            name: undefined,
             size: layout.size,
             align: layout.align,
             preferredAlign: layout.preferredAlign,
             mut: false,
             volatile: false,
+            items,
+            itemSize,
             lenOffset,
             ptrOffset,
-            items,
         };
     }
 
-    export const string = t.slice(t.char);
+    export const string = t.setName(t.slice(t.char), '', 'string');
 
     export interface Sum extends BaseObject<'sum'> {
         tagType: Uint;
         members: Object[];
         tagOffset: number;
-        memberOffset: number;
+        valueOffset: number;
     }
 
     export function sum(members: Object[]): Sum {
@@ -545,6 +571,7 @@ export namespace t {
         let unionType: Union = {
             type: 'union',
             _key: `#[internal_sum_type_union ${key}]`,
+            name: undefined,
             size: unionSize,
             align: unionAlign,
             preferredAlign: unionPreferredAlign,
@@ -554,10 +581,11 @@ export namespace t {
         };
         let layout = getStructLayout([{type: tagType}, {type: unionType}]);
         let tagOffset = (layout.members.find(member => member.type === tagType) as StructMember).offset;
-        let memberOffset = (layout.members.find(member => member.type === unionType) as StructMember).offset;
+        let valueOffset = (layout.members.find(member => member.type === unionType) as StructMember).offset;
         return {
             type: 'sum',
             _key: key,
+            name: undefined,
             size: layout.size,
             align: layout.align,
             preferredAlign: layout.preferredAlign,
@@ -566,7 +594,7 @@ export namespace t {
             tagType,
             members,
             tagOffset,
-            memberOffset,
+            valueOffset,
         };
     }
 
@@ -574,177 +602,15 @@ export namespace t {
         return sum([type, void_]);
     }
 
-    export interface EnumMember {
-        name: string;
-        value: ByteArray;
-    }
-
-    export interface Enum extends BaseObject<'enum'> {
-        of: Object;
-        members: EnumMember[];
-    }
-
-    export type Derived = Pointer | Reference | Array | Function | Struct | Union | Slice | Sum | Enum;
+    export type Derived = Pointer | Reference | Array | Function | Struct | Union | Slice | Sum;
     export type DerivedObject = Extract<Derived, BaseObject<string>>;
 
-    // Never | Void | Bool | Int | Uint | Float16 | Float32 | Float64 | ComptimeNumber | Pointer | Reference | Array | Function | Struct | Union | Slice | Sum | Enum
+    // Never | Void | Bool | Int | Uint | Float16 | Float32 | Float64 | Auto | Pointer | Reference | Array | Function | Struct | Union | Slice | Sum
     export type Type = Primitive | Derived;
 
     export type Object = Extract<Type, BaseObject<string>>;
     export type NonVoidObject = Exclude<Object, Void>;
     export type NonObject = Exclude<Type, Object>;
-
-    export namespace meta {
-
-        export const never = t.createStruct();
-
-        export const value = t.slice(t.uint(8));
-
-        export const base_object = t.createStruct(
-            ['size', t.size],
-            ['align', t.size],
-            ['preferred_align', t.size],
-            ['mut', t.bool],
-            ['volatile', t.bool],
-            ['value', t.optional(meta.value)],
-        );
-
-        export const void_ = t.createStruct(
-            base_object,
-        );
-
-        export const bool = t.createStruct(
-            base_object,
-        );
-
-        export const integer = t.createStruct(
-            base_object,
-            ['signed', t.bool],
-            ['bits', t.size],
-        );
-
-        export const float = t.createStruct(
-            base_object,
-            ['bits', t.size],
-        );
-
-        export const number = t.sum([integer, float]);
-
-        export const primitive_object = t.sum([void_, bool, integer, float]);
-        export const primitive = t.sum([never, void_, bool, integer, float]);
-
-        export const pointer = t.createStruct(
-            base_object,
-            ['to', meta.type],
-        );
-
-        export const reference = t.createStruct(
-            base_object,
-            ['to', meta.object],
-        );
-
-        export const array = t.createStruct(
-            base_object,
-            ['item_size', t.size],
-            ['items', meta.object],
-            ['len', t.size],
-        );
-
-        export const parameter = t.createStruct(
-            ['type', meta.object],
-            ['name', t.optional(t.string)],
-        );
-
-        export const function_ = t.createStruct(
-            base_object,
-            ['return_type', meta.object],
-            ['params', t.slice(parameter)],
-        );
-
-        export const struct_member = t.createStruct(
-            ['type', meta.object],
-            ['name', t.optional(t.string)],
-            ['value', t.optional(meta.value)],
-            ['offset', t.size],
-        );
-
-        export const struct = t.createStruct(
-            base_object,
-            ['inherits_from', t.slice(struct_member)],
-            ['members', t.slice(struct_member)],
-        );
-
-        export const union_member = t.createStruct(
-            ['name', t.string],
-            ['type', meta.object],
-        );
-
-        export const union = t.createStruct(
-            base_object,
-            ['members', t.slice(union_member)],
-        );
-
-        export const slice = t.createStruct(
-            base_object,
-            ['items', meta.object],
-            ['len_offset', t.size],
-            ['ptr_offset', t.size],
-        );
-
-        export const sum = t.createStruct(
-            base_object,
-        );
-
-        export const enum_member = t.createStruct(
-            ['name', t.string],
-            ['value', meta.value],
-        );
-
-        export const enum_ = t.createStruct(
-            base_object,
-            ['of', meta.type],
-            ['members', t.slice(enum_member)],
-        );
-
-        export const derived_object = t.sum([pointer, array, struct, union, slice, sum, enum_]);
-        export const derived = t.sum([pointer, reference, array, function_, struct, union, slice, sum, enum_]);
-
-        export const object = t.sum([void_, bool, integer, float, pointer, array, struct, union, slice, sum, enum_]);
-        export const type = t.sum([never, void_, bool, integer, float, pointer, reference, array, function_, struct, union, slice, sum, enum_]);
-
-        export function get(type: Type): Type {
-            if (type.type === 'never') {
-                return meta.never;
-            } else if (type.type === 'void' || type.type === 'bool') {
-                return meta.base_object;
-            } else if (type.type === 'int' || type.type === 'uint') {
-                return meta.integer;
-            } else if (t.isFloating(type)) {
-                return meta.float;
-            } else if (type.type === 'pointer') {
-                return meta.pointer;
-            } else if (type.type === 'reference') {
-                return meta.reference;
-            } else if (type.type === 'array') {
-                return meta.array;
-            } else if (type.type === 'function') {
-                return meta.function_;
-            } else if (type.type === 'struct') {
-                return meta.struct;
-            } else if (type.type === 'union') {
-                return meta.union;
-            } else if (type.type === 'sum') {
-                return meta.sum;
-            } else if (type.type === 'slice') {
-                return meta.slice;
-            } else if (type.type === 'enum') {
-                return meta.enum_;
-            } else {
-                throw new Error(`Type ${type.type} is not representable in code and should not be present`);
-            }
-        }
-
-    }
 
     export function eq(x: Type, y: Type): boolean {
         return getKey(x) === getKey(y);
@@ -754,51 +620,59 @@ export namespace t {
         return !(type.type === 'never' || type.type === 'reference' || type.type === 'function');
     }
 
+    export function isPrimitive(type: Type): type is Primitive {
+        return type.type === 'never' || type.type === 'void' || type.type === 'bool' || type.type === 'int' || type.type === 'uint' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64' || type.type === 'auto';
+    }
+
+    export function isFloating(type: Type): type is Floating {
+        return type.type === 'float16' || type.type === 'float32' || type.type === 'float64';
+    }
+
     function indent(value: string): string {
         return value.split('\n').map(line => `    ${line}`).join('\n');
     }
 
-    function _typeToString(type: Type, depth: number, ignoreName: boolean): string {
+    function _toString(type: Type, depth: number, ignoreName: boolean): string {
         if (type.name !== undefined && !ignoreName) {
             if (depth <= 0) {
                 return type.name.name;
             } else {
-                return _typeToString(type, depth - 1, true);
+                return _toString(type, depth - 1, true);
             }
         }
-        if (type.type === 'never') {
-            return 'never';
+        if (type.type === 'never' || type.type === 'auto') {
+            return type.type;
         } else if (type.type === 'function') {
-            return `(${_typeToString(type.returnType, depth - 1, false)}(${type.params.map(param => {
-                let out = _typeToString(param.type, depth - 1, false);
+            return `(${_toString(type.returnType, depth - 1, false)}(${type.params.map(param => {
+                let out = _toString(param.paramType, depth - 1, false);
                 if (param.name !== undefined) {
                     out += ` ${param.name}`;
                 }
                 return out;
             }).join(', ')}))`;
         } else if (type.type === 'reference') {
-            return `${_typeToString(type, depth - 1, false)}&`;
+            return `${_toString(type, depth - 1, false)}&`;
         }
         let out: string;
-        if (type.type === 'void' || type.type === 'bool' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64' || type.type === 'comptime_number') {
+        if (type.type === 'void' || type.type === 'bool' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64') {
             out = type.type;
         } else if (type.type === 'int' || type.type === 'uint') {
             out = `${type.type}${type.bits}`;
         } else if (type.type === 'pointer') {
-            out = `${_typeToString(type, depth - 1, false)}*`;
+            out = `${_toString(type, depth - 1, false)}*`;
         } else if (type.type === 'array') {
-            out = `${_typeToString(type, depth - 1, false)}[${type.len}]`;
+            out = `${_toString(type, depth - 1, false)}[${type.len}]`;
         } else if (type.type === 'struct') {
             out = `struct`;
             if (type.inheritsFrom.length > 0) {
-                out += ` extends ${type.inheritsFrom.map(value => _typeToString(value.type, depth - 1, false)).join(', ')}`;
+                out += ` extends ${type.inheritsFrom.map(value => _toString(value.type, depth - 1, false)).join(', ')}`;
             }
             if (type.members.length === 0) {
                 out += ` {}`;
             } else {
                 out += ` {\n`;
                 for (let member of type.members) {
-                    out += `    ${indent(_typeToString(member.type, depth - 1, false))}`;
+                    out += `    ${indent(_toString(member.type, depth - 1, false))}`;
                     if (member.name !== undefined) {
                         out += ` ${member.name}`;
                     }
@@ -809,15 +683,13 @@ export namespace t {
         } else if (type.type === 'union') {
             out = `union {\n`;
             for (let member of type.members) {
-                out += `    ${indent(_typeToString(member.type, depth - 1, false))};\n`;
+                out += `    ${indent(_toString(member.type, depth - 1, false))};\n`;
             }
             out += '}';
         } else if (type.type === 'slice') {
-            out = `${_typeToString(type.items, depth - 1, false)}[]`;
+            out = `${_toString(type.items, depth - 1, false)}[]`;
         } else if (type.type === 'sum') {
-            out = type.members.map(value => _typeToString(value, depth - 1, false)).join('|');
-        } else if (type.type === 'enum') {
-            out = `enum : ${_typeToString(type.of, depth - 1, false)}`;
+            out = type.members.map(value => _toString(value, depth - 1, false)).join('|');
         } else {
             throw new Error(`Invalid type: '${type satisfies never}'`);
         }
@@ -830,17 +702,17 @@ export namespace t {
         return out;
     }
 
-    export function typeToString(type: Type, depth: number = 0): string {
-        return _typeToString(type, depth, true);
+    export function toString(type: Type, depth: number = 0): string {
+        return _toString(type, depth, true);
     }
 
-    export let methods = new Map<string, a.FunctionDeclaration[]>();
+    export let methods = new Map<string, ir.AnyFunctionDeclaration[]>();
 
-    export function getMethods(type: Type): a.FunctionDeclaration[] {
+    export function getMethods(type: Type): ir.AnyFunctionDeclaration[] {
         return methods.get(getKey(type)) ?? [];
     }
 
-    export function addMethod(type: Type, method: a.FunctionDeclaration): void {
+    export function addMethod(type: Type, method: ir.AnyFunctionDeclaration): void {
         let key = getKey(type);
         let value = methods.get(key);
         if (value !== undefined) {
@@ -850,140 +722,443 @@ export namespace t {
         }
     }
 
-    export interface Value {
-        type: Type;
-        value: ByteArray;
+}
+
+export type Type = t.Type;
+
+
+export type JSStructValue = {[key: string]: AnyJSValueOfType};
+
+export type AnyJSValueOfType = undefined | boolean | bigint | number | ByteArray | Value | AnyJSValueOfType[] | JSStructValue | {ptr: ByteArray, len: bigint};
+
+export type JSValueOfType<T extends t.Object> =
+    T extends t.Void ? undefined :
+    T extends t.Bool ? boolean :
+    T extends t.Int ? bigint :
+    T extends t.Uint ? bigint :
+    T extends t.Floating ? number :
+    T extends t.Pointer ? ByteArray :
+    T extends t.Array ? AnyJSValueOfType[] :
+    T extends t.Struct ? {[key: string]: AnyJSValueOfType} :
+    T extends t.Union ? ByteArray :
+    T extends t.Slice ? AnyJSValueOfType[] :
+    T extends t.Sum ? Value :
+    never
+;
+
+export type WriteJSValueOfType<T extends t.Object> =
+    T extends t.Void ? undefined :
+    T extends t.Bool ? boolean :
+    T extends t.Int ? number | bigint :
+    T extends t.Uint ? number | bigint :
+    T extends t.Floating ? number :
+    T extends t.Pointer ? ByteArray :
+    T extends t.Array ? AnyJSValueOfType[] :
+    T extends t.Struct ? {[key: string]: AnyJSValueOfType} :
+    T extends t.Union ? ByteArray | Value :
+    T extends t.Slice ? AnyJSValueOfType[] :
+    T extends t.Sum ? Value :
+    never
+;
+
+function _readValue(type: t.Object, value: ByteArray, offset: number): AnyJSValueOfType {
+    if (type.type === 'void') {
+        return undefined;
+    } else if (type.type === 'bool') {
+        return Boolean(value.getByte(offset));
+    } else if (type.type === 'int') {
+        return value.getInt(offset, type.bits);
+    } else if (type.type === 'uint') {
+        return value.getUint(offset, type.bits);   
+    } else if (type.type === 'float16') {
+        return value.getFloat16(offset);
+    } else if (type.type === 'float32') {
+        return value.getFloat32(offset);
+    } else if (type.type === 'float64') {
+        return value.getFloat64(offset);
+    } else if (type.type === 'auto') {
+        throw new Error(`Cannot read auto`);
+    } else if (type.type === 'pointer') {
+        return value.slice(offset, offset + POINTERS.size);
+    } else if (type.type === 'array') {
+        let out: AnyJSValueOfType[] = [];
+        for (let i = 0; i < type.len; i++) {
+            out.push(_readValue(type.items, value, offset + i * type.itemSize));
+        }
+        return out;
+    } else if (type.type === 'struct') {
+        let out: {[key: string]: AnyJSValueOfType} = {};
+        for (let member of type.inheritsFrom) {
+            if (member.name !== undefined) {
+                Object.assign(out, _readValue(member.type, value, offset + member.offset));
+            }
+        }
+        for (let member of type.members) {
+            if (member.name !== undefined) {
+                out[member.name] = _readValue(member.type, value, offset + member.offset);
+            }
+        }
+    } else if (type.type === 'union') {
+        return value.slice(offset, offset + type.size);
+    } else if (type.type === 'slice') {
+        let len = Number(value.getUint(offset + type.lenOffset, t.size.bits));
+        let data = value.derefAsPointer(offset + type.ptrOffset, type.size);
+        let out: AnyJSValueOfType[] = [];
+        for (let i = 0; i < len; i++) {
+            out.push(_readValue(type.items, data, i * type.itemSize));
+        }
+    } else if (type.type === 'sum') {
+        let tagValue = Number(value.getUint(offset + type.tagOffset, type.tagType.bits));
+        let outType = type.members[tagValue];
+        let outValue =  value.slice(offset + type.valueOffset, offset + type.valueOffset + outType.size);
+        return new Value(outType, outValue);
+    } else {
+        throw new Error(`Invalid type: '${type satisfies never}'`);
     }
+}
 
-    export type AnyJSValueOfType = undefined | boolean | number | bigint | Decimal | ByteArray | Value | AnyJSValueOfType[] | {[key: string]: AnyJSValueOfType} | {ptr: ByteArray, len: bigint};
-
-    export type JSValueOfType<T extends t.Object> =
-        T extends t.Void ? undefined :
-        T extends t.Bool ? boolean :
-        T extends t.Int ? number | bigint :
-        T extends t.Uint ? number | bigint :
-        T extends t.Floating ? number :
-        T extends t.ComptimeNumber ? Decimal :
-        T extends t.Pointer ? ByteArray :
-        T extends t.Array ? AnyJSValueOfType[] :
-        T extends t.Struct ? {[key: string]: AnyJSValueOfType} :
-        T extends t.Union ? Value :
-        T extends t.Slice ? ByteArray :
-        T extends t.Sum ? Value :
-        T extends t.Enum ? AnyJSValueOfType :
-        never
-    ;
-
-    function _writeValue(out: ByteArray, type: t.Object, value: AnyJSValueOfType): void {
-        if (type.type === 'void') {
-            // do nothing
-        } else if (type.type === 'bool') {
-            if (typeof value !== 'boolean') {
-                throw new Error(`Invalid JS value for writing to CQQ boolean type: '${value}' of type ${typeof value} (expected boolean)`);
-            }
-            out.setInt(0, 8, (value as boolean) ? 1n : 0n);
-        } else if (type.type === 'int') {
-            if (!(typeof value === 'number' || typeof value === 'bigint')) {
-                throw new Error(`Invalid JS value for writing to CQQ int type: '${value}' of type ${typeof value} (expected number or bigint)`);
-            }
-            out.setInt(0, type.bits, BigInt(value));
-        } else if (type.type === 'uint') {
-            if (!(typeof value === 'number' || typeof value === 'bigint')) {
-                throw new Error(`Invalid JS value for writing to CQQ uint type: '${value}' of type ${typeof value} (expected number or bigint)`);
-            }
-            out.setUint(0, type.bits, BigInt(value));
-        } else if (type.type === 'float16') {
-            if (typeof value !== 'number') {
-                throw new Error(`Invalid JS value for writing to CQQ float16 type: '${value}' of type ${typeof value} (expected number)`);
-            }
-            out.setFloat16(0, value);
-        } else if (type.type === 'float32') {
-            if (typeof value !== 'number') {
-                throw new Error(`Invalid JS value for writing to CQQ float32 type: '${value}' of type ${typeof value} (expected number)`);
-            }
-            out.setFloat32(0, value);
-        } else if (type.type === 'float64') {
-            if (typeof value !== 'number') {
-                throw new Error(`Invalid JS value for writing to CQQ float64 type: '${value}' of type ${typeof value} (expected number)`);
-            }
-            out.setFloat64(0, value);
-        } else if (type.type === 'comptime_number') {
-            throw new Error(`Cannot write comptime number`);
-        } else if (type.type === 'pointer') {
-            if (!(value instanceof ByteArray)) {
-                throw new Error(`Invalid JS value for writing to CQQ pointer type: '${value}' of type ${typeof value} (expected ByteArray)`);
-            }
-        } else if (type.type === 'array') {
-            for (let i = 0; i < type.len; i++) {
-                _writeValue(out.slice(i * type.itemSize), type.items, (value as AnyJSValueOfType[])[i]);
-            }
-        } else if (type.type === 'struct') {
-            if (!(typeof value === 'object' && value !== null)) {
-                throw new Error(`Invalid JS value for writing to CQQ struct type: '${value}' of type ${typeof value} (expected object)`);
-            }
-            for (let member of type.members.concat(type.inheritsFrom)) {
+function _writeValue(out: ByteArray, offset: number, type: t.Object, value: AnyJSValueOfType): void {
+    if (type.type === 'void') {
+        // do nothing
+    } else if (type.type === 'bool') {
+        if (typeof value !== 'boolean') {
+            throw new Error(`Invalid JS value for writing to CQQ boolean type: '${value}' of type ${typeof value} (expected boolean)`);
+        }
+        out.setInt(offset, 8, (value as boolean) ? 1n : 0n);
+    } else if (type.type === 'int') {
+        if (!(typeof value === 'number' || typeof value === 'bigint')) {
+            throw new Error(`Invalid JS value for writing to CQQ int type: '${value}' of type ${typeof value} (expected number or bigint)`);
+        }
+        out.setInt(offset, type.bits, BigInt(value));
+    } else if (type.type === 'uint') {
+        if (!(typeof value === 'number' || typeof value === 'bigint')) {
+            throw new Error(`Invalid JS value for writing to CQQ uint type: '${value}' of type ${typeof value} (expected number or bigint)`);
+        }
+        out.setUint(offset, type.bits, BigInt(value));
+    } else if (type.type === 'float16') {
+        if (typeof value !== 'number') {
+            throw new Error(`Invalid JS value for writing to CQQ float16 type: '${value}' of type ${typeof value} (expected number)`);
+        }
+        out.setFloat16(offset, value);
+    } else if (type.type === 'float32') {
+        if (typeof value !== 'number') {
+            throw new Error(`Invalid JS value for writing to CQQ float32 type: '${value}' of type ${typeof value} (expected number)`);
+        }
+        out.setFloat32(offset, value);
+    } else if (type.type === 'float64') {
+        if (typeof value !== 'number') {
+            throw new Error(`Invalid JS value for writing to CQQ float64 type: '${value}' of type ${typeof value} (expected number)`);
+        }
+        out.setFloat64(offset, value);
+    } else if (type.type === 'auto') {
+        throw new Error(`Cannot write auto`);
+    } else if (type.type === 'pointer') {
+        if (!(value instanceof ByteArray)) {
+            throw new Error(`Invalid JS value for writing to CQQ pointer type: '${value}' of type ${typeof value} (expected ByteArray)`);
+        }
+        out.setSlice(offset, value);
+    } else if (type.type === 'array') {
+        for (let i = 0; i < type.len; i++) {
+            _writeValue(out, offset + i * type.itemSize, type.items, (value as AnyJSValueOfType[])[i]);
+        }
+    } else if (type.type === 'struct') {
+        if (!(typeof value === 'object' && value !== null)) {
+            throw new Error(`Invalid JS value for writing to CQQ struct type: '${value}' of type ${typeof value} (expected object)`);
+        }
+        for (let inheritsMember of type.inheritsFrom) {
+            let struct = inheritsMember.type;
+            for (let member of struct.members) {
                 if (member.name === undefined) {
                     throw new Error(`Cannot construct CQQ struct with unnamed members`);
                 }
                 if (!(member.name in value)) {
                     throw new Error(`CQQ struct key '${member.name}' is missing in JS initializer`);
                 }
+                let offset = inheritsMember.offset + member.offset;
                 let toWrite = (value as {[key: string]: AnyJSValueOfType})[member.name];
-                _writeValue(out, member.type, toWrite);
+                _writeValue(out, offset, member.type, toWrite);
             }
-        } else if (type.type === 'union') {
-            if (!(typeof value === 'object' && value !== null && ('type' in value && typeof value.type === 'object' && value.type !== null) && ('value' in value))) {
-                throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected object that conforms to TS type cqq/src/types.ts:Value)`);
-            }
-            _writeValue(out, value.type as t.Object, value.value as AnyJSValueOfType);
-        } else if (type.type === 'slice') {
-            throw new Error(`Slices are not supported at compile time yet`);
-        } else if (type.type === 'sum') {
-            if (!(typeof value === 'object' && value !== null && ('type' in value && typeof value.type === 'object' && value.type !== null) && ('value' in value))) {
-                throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected object that conforms to TS type cqq/src/types.ts:Value)`);
-            }
-            _writeValue(out, value.type as t.Object, value.value as AnyJSValueOfType);
-        } else if (type.type === 'enum') {
-            _writeValue(out, type.of, value);
-        } else {
-            throw new Error(`Invalid type: '${type satisfies never}'`);
         }
-    }
-
-    export function writeValue<T extends t.Object>(out: ByteArray, type: T, value: JSValueOfType<T>): void {
-        _writeValue(out, type, value);
-    }
-
-    export function value<T extends t.Object>(type: T, value: JSValueOfType<T>): Value {
-        if (type.type === 'comptime_number') {
-            if (!(value instanceof Decimal)) {
-                throw new Error(`Invalid JS value for writing to CQQ comptime_number type: '${value}' of type ${typeof value} (expected Decimal)`);
+        for (let member of type.members) {
+            if (member.name === undefined) {
+                throw new Error(`Cannot construct CQQ struct with unnamed members`);
             }
-            return {type, value: ByteArray.fromDecimal(value)};
-        } else {
-            let out = new ByteArray(type.size);
-            _writeValue(out, type, value);
-            return {type, value: out};
+            if (!(member.name in value)) {
+                throw new Error(`CQQ struct key '${member.name}' is missing in JS initializer`);
+            }
+            let toWrite = (value as {[key: string]: AnyJSValueOfType})[member.name];
+            _writeValue(out, member.offset, member.type, toWrite);
         }
+    } else if (type.type === 'union') {
+        if (value instanceof ByteArray) {
+            out.setSlice(offset, value);
+        } else if (value instanceof Value) {
+            _writeValue(out, offset, value.type, value.value);
+        } else {
+            throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected ByteArray or Value)`);
+        }
+    } else if (type.type === 'slice') {
+        throw new Error(`Slices are not supported at compile time yet`);
+    } else if (type.type === 'sum') {
+        if (!(value instanceof Value)) {
+            throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected Value)`);
+        }
+        let tagValue = type.members.findIndex(member => t.getKey(member) === t.getKey(type));
+        if (tagValue === undefined) {
+            throw new Error(`Cannot write value of type '${t.toString(value.type)}' to sum type '${t.toString(type)}`);
+        }
+        out.setUint(offset + type.tagOffset, type.tagType.bits, BigInt(tagValue));
+        out.setSlice(offset + type.valueOffset, value.value);
+    } else {
+        throw new Error(`Invalid type: '${type satisfies never}'`);
+    }
+}
+
+export class Value<T extends t.Object = t.Object> {
+
+    type: T;
+    value: ByteArray;
+
+    constructor(type: T, value: ByteArray) {
+        this.type = type;
+        this.value = value;
     }
 
-    export function createObjectType(metaType: t.Struct, type: t.Object, data: {[key: string]: t.AnyJSValueOfType}): Value {
-        return t.value(metaType, {
-            'size': t.value(t.size, type.size),
-            'align': t.value(t.size, type.align),
-            'preferred_align': t.value(t.size, type.preferredAlign),
-            'mut': t.value(t.bool, type.mut),
-            'volatile': t.value(t.bool, type.volatile),
-            'value': type.value !== undefined ? t.value(t.meta.value, type.value) : undefined,
-            ...data,
-        });
+    read<U extends JSValueOfType<T> = JSValueOfType<T>>(): U {
+        return _readValue(this.type, this.value, 0) as U;
+    }
+
+    write(value: WriteJSValueOfType<T>): void {
+        _writeValue(this.value, 0, this.type, value);
+    }
+
+    static create<T extends t.Object>(type: T, value: WriteJSValueOfType<T>): Value<T> {
+        let out = new Value(type, new ByteArray(type.size));
+        out.write(value)
+        return out;
+    }
+
+    static createFromDeref<T extends t.Object = t.Object>(type: T, data: ByteArray): Value<T> {
+        return new Value(type, data.derefAsPointer(0, type.size));
     }
 
 }
 
-export type Type = t.Type;
+export const CQQ_NULL = Value.create(t.void_, undefined);
 
-export type Value = t.Value;
+export function getString(value: AnyJSValueOfType): string {
+    return bytesToString(new Uint8Array((value as bigint[]).map(Number)));
+}
+
+
+export namespace metatypes {
+
+    export const name = t.setName(t.createStruct(
+        ['module', t.string],
+        ['file', t.string],
+    ), '', 'type.name');
+
+    export const base = t.setName(t.createStruct(
+        ['name', t.optional(t.pointer(name))],
+    ), '', 'type.base');
+
+    export const never = t.setName(t.createStruct(
+        base,
+    ), '', 'type.never');
+
+    export const value = t.setName(t.slice(t.uint(8)), '', 'type.value');
+
+    export const base_object = t.setName(t.createStruct(
+        base,
+        ['size', t.size],
+        ['align', t.size],
+        ['preferred_align', t.size],
+        ['mut', t.bool],
+        ['volatile', t.bool],
+        ['value', t.optional(metatypes.value)],
+    ), '', 'type.base_object');
+
+    export const void_ = t.setName(t.createStruct(
+        base_object,
+    ), '', 'type.void');
+
+    export const bool = t.setName(t.createStruct(
+        base_object,
+    ), '', 'type.bool');
+
+    export const integer = t.setName(t.createStruct(
+        base_object,
+        ['signed', t.bool],
+        ['bits', t.size],
+    ), '', 'type.integer');
+
+    export const float = t.setName(t.createStruct(
+        base_object,
+        ['bits', t.size],
+    ), '', 'type.float');
+
+    export const number_literal = t.setName(t.createStruct(
+        base_object,
+    ), '', 'type.number_literal');
+
+    export const auto = t.setName(t.createStruct(
+        base_object,
+    ), '', 'type.auto');
+
+    export const number = t.setName(t.sum([integer, float]), '', 'type.number');
+
+    export const primitive_object = t.setName(t.sum([void_, bool, integer, float, number_literal, auto]), '', 'type.primitive_object');
+    export const primitive = t.setName(t.sum([never, void_, bool, integer, float, number_literal, auto]), '', 'type.primitive');
+
+    export const pointer = t.setName(t.createStruct(
+        base_object,
+        ['to', t.pointer(t.void_)],
+    ), '', 'type.pointer');
+
+    export const reference = t.setName(t.createStruct(
+        base_object,
+        ['to', t.pointer(metatypes.object)],
+    ), '', 'type.reference');
+
+    export const array = t.setName(t.createStruct(
+        base_object,
+        ['item_size', t.size],
+        ['items', t.pointer(t.void_)],
+        ['len', t.size],
+    ), '', 'type.array');
+
+    export const parameter = t.setName(t.createStruct(
+        ['type', t.pointer(metatypes.object)],
+        ['name', t.optional(t.string)],
+    ), '', 'type.parameter');
+
+    export const function_ = t.setName(t.createStruct(
+        base_object,
+        ['return_type', t.pointer(metatypes.object)],
+        ['params', t.slice(parameter)],
+    ), '', 'type.function');
+
+    export const struct_member = t.setName(t.createStruct(
+        ['type', t.pointer(t.void_)],
+        ['name', t.optional(t.string)],
+        ['value', t.optional(metatypes.value)],
+        ['offset', t.size],
+    ), '', 'type.struct_member');
+
+    export const struct = t.setName(t.createStruct(
+        base_object,
+        ['inherits_from', t.slice(struct_member)],
+        ['members', t.slice(struct_member)],
+    ), '', 'type.struct');
+
+    export const union_member = t.setName(t.createStruct(
+        ['name', t.string],
+        ['type', t.pointer(t.void_)],
+    ), '', 'type.union_member');
+
+    export const union = t.setName(t.createStruct(
+        base_object,
+        ['members', t.slice(union_member)],
+    ), '', 'type.union');
+
+    export const slice = t.setName(t.createStruct(
+        base_object,
+        ['items', t.pointer(t.void_)],
+        ['len_offset', t.size],
+        ['ptr_offset', t.size],
+    ), '', 'type.slice');
+
+    export const sum = t.setName(t.createStruct(
+        base_object,
+    ), '', 'type.sum');
+
+    export const derived_object = t.setName(t.sum([pointer, array, struct, union, slice, sum]), '', 'type.derived_object');
+    export const derived = t.setName(t.sum([pointer, reference, array, function_, struct, union, slice, sum]), '', 'type.derived');
+
+    export const object = t.setName(t.sum([void_, bool, integer, float, pointer, array, struct, union, slice, sum]), '', 'type.object');
+    export const type = t.setName(t.sum([never, void_, bool, integer, float, pointer, reference, array, function_, struct, union, slice, sum]), '', 'type');
+    
+    // add in the recursive members
+
+    Object.assign(pointer, t.setName(t.createStruct(
+        base_object,
+        ['to', t.pointer(metatypes.type)],
+    ), '', 'type.pointer'));
+
+    Object.assign(array, t.setName(t.createStruct(
+        base_object,
+        ['item_size', t.size],
+        ['items', t.pointer(metatypes.object)],
+        ['len', t.size],
+    ), '', 'type.array'));
+
+    Object.assign(struct_member, t.setName(t.createStruct(
+        ['type', t.pointer(metatypes.object)],
+        ['name', t.optional(t.string)],
+        ['value', t.optional(metatypes.value)],
+        ['offset', t.size],
+    ), '', 'type.struct_member'));
+
+    Object.assign(union_member, t.setName(t.createStruct(
+        ['name', t.string],
+        ['type', t.pointer(metatypes.type)],
+    ), '', 'type.union_member'));
+
+    Object.assign(slice, t.setName(t.createStruct(
+        base_object,
+        ['items', t.pointer(metatypes.object)],
+        ['len_offset', t.size],
+        ['ptr_offset', t.size],
+    ), '', 'type.slice'));
+
+    function _readType(type: t.Struct, data: JSStructValue): Type {
+        // `out2` instead of `out` because `out` will be specifically for objects
+        let out2: Type;
+        if (type === metatypes.never) {
+            out2 = t.never;
+        } else if (type === metatypes.reference) {
+            out2 = readType(Value.createFromDeref(metatypes.type, data.to as ByteArray));
+        } else if (type === metatypes.function_) {
+            throw new Error('no reading function types');
+        } else {
+            let out: t.Object;
+            throw new Error('no reading object types');
+            out2 = out;
+        }
+        if (data.name !== undefined) {
+            let file = getString((data.name as JSStructValue).file);
+            let name = getString((data.name as JSStructValue).name);
+            out2 = t.setName(out2, file, name);
+        }
+    }
+
+    export function readType(fullValue: Value): Type {
+        if (fullValue.type.type !== 'sum') {
+            throw new Error(`Cannot read value not of sum type as type`);
+        }
+        let wrappedValue = (fullValue as Value<t.Sum>).read<Value<t.Struct>>();
+        let type = wrappedValue.type;
+        let data = wrappedValue.read();
+        return _readType(type, data);
+    }
+
+    export function getTypeValue(type: Type): Value {
+
+    }
+
+}
+
+// export function createObjectType(metaType: t.Struct, type: t.Object, data: {[key: string]: AnyJSValueOfType}): Value {
+//     return value(metaType, {
+//         'size': value(t.size, type.size),
+//         'align': value(t.size, type.align),
+//         'preferred_align': value(t.size, type.preferredAlign),
+//         'mut': value(t.bool, type.mut),
+//         'volatile': value(t.bool, type.volatile),
+//         'value': type.value !== undefined ? new Value(metatypes.value, type.value) : undefined,
+//         ...data,
+//     });
+// }
 
 
 export interface BaseToken<Type extends string> {
@@ -1004,12 +1179,12 @@ export interface KeywordToken<T extends Keyword = Keyword> extends BaseToken<'ke
 }
 
 export interface NumberLiteralToken extends BaseToken<'number-literal'> {
-    value: Decimal;
+    value: Value;
     raw: string;
 }
 
 export interface StringLiteralToken extends BaseToken<'string-literal'> {
-    value: ByteArray;
+    value: Value;
     raw: string;
 }
 
@@ -1042,245 +1217,196 @@ export function tokenToString(token: Token | EOF): string {
 }
 
 
-export interface AttributeData {
-    constexpr: boolean;
-}
-
-export interface TemplateParameter {
-    name?: string;
-    type: Type;
-}
-
-export interface VariableData {
-    pos: Position;
-    name: string;
-    function: false;
-    template: false;
-    type: t.Object;
-    value: ByteArray | undefined;
-    attributes: AttributeData;
-}
-
-export interface TemplateVariableData {
-    pos: Position;
-    name: string;
-    function: false;
-    template: true;
-    scope: Scope;
-    templateParams: a.Parameter[];
-    type: Token[];
-    value: Token[];
-    attributes: AttributeData;
-}
-
-export type AnyVariableData = VariableData | TemplateVariableData;
-
-export interface FunctionData {
-    pos: Position;
-    name: string;
-    function: true;
-    template: true;
-    type: t.Function;
-    attributes: AttributeData;
-}
-
-export interface TemplateFunctionData {
-    pos: Position;
-    name: string;
-    function: true;
-    template: true;
-    scope: Scope;
-    templateParams: a.Parameter[];
-    returnType: Token[];
-    params: Token[][];
-    value: Token[];
-    attributes: AttributeData;
-}
-
-export type AnyFunctionData = FunctionData | TemplateFunctionData;
-
-export type AnyIdentifierData = AnyVariableData[] | AnyFunctionData[];
-
-export class Scope {
-
-    parent: Scope | undefined;
-    variables: Map<string, AnyVariableData[]>;
-    doneTemplateVariables: Map<string, VariableData>;
-    functions: Map<string, AnyFunctionData[]>;
-    doneTemplateFunctions: Map<string, FunctionData>;
-
-    constructor(parent?: Scope) {
-        this.parent = parent;
-        this.variables = new Map();
-        this.doneTemplateVariables = new Map();
-        this.functions = new Map();
-        this.doneTemplateFunctions = new Map();
-    }
-
-    get(name: string): AnyIdentifierData | undefined {
-        let value: AnyIdentifierData | undefined = this.variables.get(name);
-        if (value !== undefined) {
-            return value;
-        }
-        value = this.functions.get(name);
-        if (value !== undefined) {
-            return value;
-        }
-        if (this.parent) {
-            return this.parent.get(name);
-        } else {
-            return undefined;
-        }
-    }
-
-    addVariable(name: string, value: AnyVariableData): void {
-        let old = this.variables.get(name);
-        if (old !== undefined) {
-            old.push(value);
-        } else {
-            this.variables.set(name, [value]);
-        }
-    }
-
-    getDoneTemplateVariable(name: string): VariableData | undefined {
-        let value = this.doneTemplateVariables.get(name);
-        if (value) {
-            return value;
-        } else if (this.parent) {
-            return this.parent.getDoneTemplateVariable(name);
-        } else {
-            return undefined;
-        }
-    }
-
-    addDoneTemplateVariable(name: string, value: VariableData): void {
-        this.doneTemplateVariables.set(name, value);
-    }
-
-    addFunction(name: string, value: AnyFunctionData): void {
-        let old = this.functions.get(name);
-        if (old !== undefined) {
-            old.push(value);
-        } else {
-            this.functions.set(name, [value]);
-        }
-    }
-
-    getDoneTemplateFunction(name: string): FunctionData | undefined {
-        let value = this.doneTemplateFunctions.get(name);
-        if (value) {
-            return value;
-        } else if (this.parent) {
-            return this.parent.getDoneTemplateFunction(name);
-        } else {
-            return undefined;
-        }
-    }
-
-    addDoneTemplateFunction(name: string, value: FunctionData): void {
-        this.doneTemplateFunctions.set(name, value);
-    }
-
-}
-
-
-export namespace a {
+export namespace ir {
 
     export interface BaseNode<Type extends string> {
         pos: Position;
         type: Type;
     }
 
-    export interface Identifier extends BaseNode<'identifier'> {
-        name: string;
-    }
-
     export interface BaseExpression<Type extends string> extends BaseNode<Type> {
         exprType: t.Type;
     }
 
-    export interface IdentifierExpression extends BaseExpression<'identifier-expression'> {
+    export interface Identifier extends BaseNode<'identifier'> {
         name: string;
     }
 
-    export interface ValueExpression extends BaseExpression<'value-expression'> {
-        value: ByteArray;
+    export interface Reference extends BaseExpression<'reference'> {
+        value: Declaration;
     }
 
-    export type MemberOperator = '.' | '->' | '::';
+    export interface Value extends BaseExpression<'value'> {
+        value: (typeof import('./types.js'))['Value'] extends new (...args: any[]) => infer T ? T : never;
+    }
 
-    export interface MemberExpression extends BaseExpression<'member-expression'> {
-        value: Expression;
+    export type MemberOperator = '.' | '::';
+
+    export interface Member extends BaseExpression<'member'> {
         op: MemberOperator;
+        value: Expression;
         member: Identifier;
     }
 
-    export interface CallExpression extends BaseExpression<'call-expression'> {
+    export interface Call extends BaseExpression<'call'> {
         func: Expression;
-        args: {[key: number]: a.Expression};
+        args: (Expression | undefined)[];
     }
 
-    export interface StatementExpression extends BaseExpression<'statement-expression'> {
-        data: BlockStatement;
-    }
-
-    export type Expression = IdentifierExpression | ValueExpression | MemberExpression | CallExpression | StatementExpression;
-
-    // these nodes aren't used in the main AST but are used while parsing
-
-    export interface KeywordArgument {
-        pos: Position;
-        type: 'keyword-argument';
-        name: a.Identifier;
-        value: a.Expression;
-    }
-
-    export type Argument = a.Expression | KeywordArgument;
-
-    export type ExpressionNode = Expression | Argument;
-
-    export interface BaseStatement<Type extends string> extends BaseNode<Type> {
-        // empty
-    }
-
-    export interface ExpressionStatement extends BaseStatement<'expression-statement'> {
-        value: Expression;
-    }
-
-    export interface BlockStatement extends BaseStatement<'block-statement'> {
+    export interface Block extends BaseExpression<'block'> {
         scope: Scope;
         data: Statement[];
     }
 
-    export interface VariableDeclaration extends BaseStatement<'variable-declaration'> {
-        name: string;
-        mut: boolean;
-        varType?: Expression;
-        value: Expression | undefined;
-    }
+    export type Expression = Reference | Value | Member | Call | Block;
 
-    export interface Parameter {
+    // used while parsing but not in the main tree
+    export interface KeywordArgument extends BaseNode<'keyword-argument'> {
         name: Identifier;
-        type: Expression;
+        value: Expression;
+    }
+    export type Argument = Expression | KeywordArgument;
+
+    export interface Parameter extends BaseNode<'parameter'> {
+        paramType: t.Object;
+        name: Identifier | undefined;
         defaultValue: Expression | undefined;
     }
 
-    export interface FunctionDeclaration extends BaseStatement<'function-declaration'> {
-        name: Identifier;
-        returnType: Expression;
-        params: Parameter[];
-        body: BlockStatement;
+    export interface TemplateParameter extends BaseNode<'template-parameter'> {
+        paramType: Type;
+        name?: Identifier;
     }
 
-    export type Statement = ExpressionStatement | BlockStatement | VariableDeclaration | FunctionDeclaration;
+    export interface AttributeData {
+        constexpr: boolean;
+    }
 
-    export type StatementNode = Statement;
+    export interface BaseDeclaration<Type extends string> extends BaseNode<Type> {
+        scope: Scope;
+        name: Identifier;
+    }
 
-    export type Node = Expression | Statement;
+    export interface VariableDeclaration extends BaseDeclaration<'variable-declaration'> {
+        varType: t.Object;
+        varValue: Expression | undefined;
+        attributes: AttributeData;
+    }
 
-}
+    export interface TemplateVariableDeclaration extends BaseDeclaration<'template-variable-declaration'> {
+        templateParams: Parameter[];
+        varType: Token[];
+        varValue: Token[] | undefined;
+        attributes: AttributeData;
+    }
 
+    export type AnyVariableDeclaration = VariableDeclaration | TemplateVariableDeclaration;
 
-export function runConstantExpression(expr: a.Expression): Value {
+    export interface FunctionDeclaration extends BaseDeclaration<'function-declaration'> {
+        funcType: t.Function;
+        attributes: AttributeData;
+    }
+
+    export interface TemplateFunctionDeclaration extends BaseDeclaration<'template-function-declaration'> {
+        templateParams: Parameter[];
+        returnType: Token[];
+        params: Token[][];
+        value: Token[];
+        attributes: AttributeData;
+    }
+
+    export type AnyFunctionDeclaration = FunctionDeclaration | TemplateFunctionDeclaration;
+
+    export type Declaration = VariableDeclaration | FunctionDeclaration;
+    export type TemplateDeclaration = TemplateVariableDeclaration | TemplateFunctionDeclaration;
+    export type AnyDeclaration = Declaration | TemplateDeclaration;
+
+    export type Statement = Expression | AnyDeclaration;
+
+    export type Node = Identifier | Statement | KeywordArgument | Parameter | TemplateParameter;
+
+    export type ScopeDeclarationData = AnyVariableDeclaration[] | AnyFunctionDeclaration[];
+
+    export class Scope {
+
+        parent: Scope | undefined;
+        variables: Map<string, AnyVariableDeclaration[]>;
+        doneTemplateVariables: Map<string, VariableDeclaration>;
+        functions: Map<string, AnyFunctionDeclaration[]>;
+        doneTemplateFunctions: Map<string, FunctionDeclaration>;
+
+        constructor(parent?: Scope) {
+            this.parent = parent;
+            this.variables = new Map();
+            this.doneTemplateVariables = new Map();
+            this.functions = new Map();
+            this.doneTemplateFunctions = new Map();
+        }
+
+        get(name: string): ScopeDeclarationData | undefined {
+            let value: ScopeDeclarationData | undefined = this.variables.get(name);
+            if (value !== undefined) {
+                return value;
+            }
+            value = this.functions.get(name);
+            if (value !== undefined) {
+                return value;
+            }
+            if (this.parent) {
+                return this.parent.get(name);
+            } else {
+                return undefined;
+            }
+        }
+
+        addVariable(name: string, value: AnyVariableDeclaration): void {
+            let old = this.variables.get(name);
+            if (old !== undefined) {
+                old.push(value);
+            } else {
+                this.variables.set(name, [value]);
+            }
+        }
+
+        getDoneTemplateVariable(name: string): VariableDeclaration | undefined {
+            let value = this.doneTemplateVariables.get(name);
+            if (value) {
+                return value;
+            } else if (this.parent) {
+                return this.parent.getDoneTemplateVariable(name);
+            } else {
+                return undefined;
+            }
+        }
+
+        addDoneTemplateVariable(name: string, value: VariableDeclaration): void {
+            this.doneTemplateVariables.set(name, value);
+        }
+
+        addFunction(name: string, value: AnyFunctionDeclaration): void {
+            let old = this.functions.get(name);
+            if (old !== undefined) {
+                old.push(value);
+            } else {
+                this.functions.set(name, [value]);
+            }
+        }
+
+        getDoneTemplateFunction(name: string): FunctionDeclaration | undefined {
+            let value = this.doneTemplateFunctions.get(name);
+            if (value) {
+                return value;
+            } else if (this.parent) {
+                return this.parent.getDoneTemplateFunction(name);
+            } else {
+                return undefined;
+            }
+        }
+
+        addDoneTemplateFunction(name: string, value: FunctionDeclaration): void {
+            this.doneTemplateFunctions.set(name, value);
+        }
+
+    }
 
 }

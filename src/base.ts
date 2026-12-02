@@ -79,6 +79,16 @@ export interface Position extends SimplePosition {
 
 export type HasPos = {pos: Position};
 
+export type WithPos = Position | HasPos;
+
+export function resolvePos(pos: WithPos): Position {
+    if ('pos' in pos) {
+        return pos.pos;
+    } else {
+        return pos;
+    }
+}
+
 
 export class CQQError extends Error {
 
@@ -105,7 +115,7 @@ export class CQQError extends Error {
 
 }
 
-export function error(pos: Position | HasPos, message: string): never {
+export function error(pos: WithPos, message: string): never {
     if ('pos' in pos) {
         pos = pos.pos;
     }
@@ -153,60 +163,6 @@ export const BINARY_OPERATORS = new Set([
 ] as const);
 export type BinaryOperator = typeof BINARY_OPERATORS extends Set<infer T> ? T : never;
 
-
-export const SYMBOLS = new Set([
-    // basic
-    ',', ':', ';',
-    // grouping
-    '(', ')', '[', ']', '{', '}',
-    // prefix unary operators
-        // numbers
-        '+', '-', '~',
-        // pointers
-        '*', '&',
-        // booleans
-        '!',
-    // postfix unary operators
-        // types
-        '*', '&', '?',
-    // binary operators
-        // numbers
-        '+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>',
-        // scalars
-        '<', '<=', '>', '>=', '..<', '..=',
-        // booleans
-        '&&', '||', '^^',
-        // general
-        '==', '!=', '~=', '~!=', '??',
-        // assignment
-        '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=',
-        // member access
-        '.', '->', '::',
-    // other
-        // ternary conditional operator
-        '?', ':',
-] as const);
-
-export type CQQSymbol = typeof SYMBOLS extends Set<infer T> ? T : never;
-
-export const KEYWORDS = new Set([
-    // literals
-    // 'null', 'false', 'true',
-    // 'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
-    // operators
-    'mut', 'volatile', 'decltype', 'typeof', 
-    // declarations
-    'struct', 'union', 'enum', 'class', 'namespace', 'template', 'operator', 'auto', 'const',
-    // control flow
-    'if', 'else', 'for', 'while', 'break', 'continue', 'match',
-    // modules
-    'module', 'import', 'export',
-] as const);
-
-export type BasicKeyword = typeof KEYWORDS extends Set<infer T> ? T : never;
-export type Keyword = BasicKeyword | `int${number}` | `uint${number}`;
-
-
 export const OPERATORS = new Set([
     // prefix unary
         // numbers
@@ -241,3 +197,56 @@ export const OPERATORS = new Set([
 ] as const);
 
 export type Operator = typeof OPERATORS extends Set<infer T> ? T : never;
+
+
+export const SYMBOLS = new Set([
+    // basic
+    ',', ':', ';',
+    // grouping
+    '(', ')', '[', ']', '{', '}',
+    // prefix unary operators
+        // numbers
+        '+', '-', '~',
+        // pointers
+        '*', '&',
+        // booleans
+        '!',
+    // postfix unary operators
+        // types
+        '*', '&', '?',
+    // binary operators
+        // numbers
+        '+', '-', '*', '/', '%', '&', '|', '^',
+        // scalars
+        '<', '<=', '>', '>=', '..<', '..=',
+        // booleans
+        '&&', '||', '^^',
+        // general
+        '==', '!=', '~=', '~!=', '??',
+        // assignment
+        '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=',
+        // member access
+        '.', '->', '::',
+    // other
+        // ternary conditional operator
+        '?', ':',
+] as const);
+
+export type CQQSymbol = typeof SYMBOLS extends Set<infer T> ? T : never;
+
+export const KEYWORDS = new Set([
+    // literals
+    // 'null', 'false', 'true',
+    // 'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
+    // operators
+    'mut', 'volatile', 'decltype', 'typeof', 
+    // declarations
+    'const', 'struct', 'union', 'enum', 'class', 'namespace', 'template', 'extends', 'operator', 'global',
+    // control flow
+    'if', 'else', 'for', 'while', 'break', 'continue', 'match',
+    // modules
+    'module', 'import', 'export',
+] as const);
+
+export type BasicKeyword = typeof KEYWORDS extends Set<infer T> ? T : never;
+export type Keyword = BasicKeyword | `int${number}` | `uint${number}`;

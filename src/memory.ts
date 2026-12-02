@@ -1,8 +1,6 @@
 
 import {execSync} from 'node:child_process';
 
-import {Decimal} from 'decimal.js';
-
 import {getInternalPath, DEEP_COPY_SYMBOL} from './base.js';
 
 
@@ -323,13 +321,24 @@ export let bigEndian = dataLayout.endianness === 'big';
 
 
 let encoder = new TextEncoder();
+
+export function stringToBytes(value: string): Uint8Array {
+    return encoder.encode(value);
+}
+
 let decoder = new TextDecoder();
+
+export function bytesToString(value: Uint8Array): string {
+    return decoder.decode(value);
+}
+
 
 export let liveAllocations = new Set<WeakRef<ArrayBuffer>>();
 
 let pointerSpaces = new Map<ArrayBuffer, bigint>();
 let reversePointerSpaces = new Map<bigint, ArrayBuffer>();
 const POINTER_SPACE_SHIFT = BigInt(POINTERS.size / 2);
+let nextPointerSpace = 1n;
 
 export class ByteArray {
 
@@ -340,21 +349,23 @@ export class ByteArray {
     constructor(data: number[]);
     constructor(__internal_do_not_use_this_constructor: ByteArray | ArrayBuffer, offset: number, length: number);
     constructor(value: number | number[] | ByteArray | ArrayBuffer, offset: number = 0, length: number = 0) {
-        if (typeof value === 'number') {
-            this.buffer = new ArrayBuffer(value);
-            liveAllocations.add(new WeakRef(this.buffer));
-            length = value;
-        } else if (Array.isArray(value)) {
-            this.buffer = new ArrayBuffer(value.length);
-            liveAllocations.add(new WeakRef(this.buffer));
-            length = value.length;
-            (new Uint8Array(this.buffer)).set(value);
-        } else if (value instanceof ByteArray) {
+        if (value instanceof ByteArray) {
             this.buffer = value.buffer;
             offset += value.offset;
-        } else {
+        } else if (value instanceof ArrayBuffer) {
             this.buffer = value;
             liveAllocations.add(new WeakRef(this.buffer));
+        } else {
+            let buffer: ArrayBuffer;
+            if (typeof value === 'number') {
+                buffer = new ArrayBuffer(value);
+            } else {
+                buffer = new ArrayBuffer(value.length);
+                (new Uint8Array(buffer)).set(value);
+            }
+            this.buffer = buffer;
+            liveAllocations.add(new WeakRef(buffer));
+            length = buffer.byteLength;
         }
         this.view = new DataView(this.buffer, offset, length);
     }
@@ -494,19 +505,6 @@ export class ByteArray {
         return new ByteArray(buffer, 0, buffer.byteLength);
     }
 
-    // `Decimal` values strictly deal with
-    // UTF-8 encoded strings that take up the whole buffer
-    // so there is no setDecimal method
-    // or index for the getDecimal method
-
-    getDecimal(): Decimal {
-        return Decimal(this.getString(0, this.length));
-    }
-
-    static fromDecimal(value: Decimal): ByteArray {
-        return ByteArray.fromString(value.toString());
-    }
-
     slice(start: number = 0, end: number = -1): ByteArray {
         if (start < 0) {
             start += this.length;
@@ -554,7 +552,8 @@ export class ByteArray {
     getPointerTo(offset: number): ByteArray {
         let space = pointerSpaces.get(this.buffer);
         if (space === undefined) {
-            space = BigInt(pointerSpaces.size);
+            space = nextPointerSpace;
+            nextPointerSpace++;
             pointerSpaces.set(this.buffer, space);
             reversePointerSpaces.set(space, this.buffer);
         }
@@ -562,22 +561,28 @@ export class ByteArray {
         return ByteArray.fromUint(POINTERS.bits, value);
     }
 
-    derefAsPointer(offset: number): ByteArray {
-        let value = this.getUint(offset, POINTERS.bits);
+    static derefPointer(value: bigint, size: number): ByteArray {
         let space = value >> POINTER_SPACE_SHIFT;
         let ptrOffset = value & (POINTER_SPACE_SHIFT - 1n);
         let buffer = reversePointerSpaces.get(space);
         if (buffer === undefined) {
             throw new Error(`Cannot find pointer in space ${space} with offset ${ptrOffset}`);
         }
-        return new ByteArray(buffer, 0, buffer.byteLength);
+        return new ByteArray(buffer, 0, size);
+    }
+
+    derefAsPointer(offset: number, size: number): ByteArray {
+        let value = this.getUint(offset, POINTERS.bits);
+        return ByteArray.derefPointer(value, size);
     }
 
     join(sep: string): string {
-        return (new Uint8Array(this.view.buffer)).join(sep);
+        return (new Uint8Array(this.buffer)).join(sep);
     }
 
 }
+
+export const EMPTY_BYTE_ARRAY = new ByteArray(new ArrayBuffer(0), 0, 0);
 
 
 export class Region {
