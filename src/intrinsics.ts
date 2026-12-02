@@ -24,18 +24,18 @@ function identifier(name: string): Identifier {
 function addConcreteVariable<T extends t.Object>(name: string, type: T, value: WriteJSValueOfType<T>): void {
     intrinsics.addVariable(name, {
         pos: INTRINSIC_POS,
-        type: 'variable-declaration',
+        kind: 'variable-declaration',
         scope: intrinsics,
         name: identifier(name),
-        varType: type,
-        varValue: {
+        type,
+        value: {
             pos: INTRINSIC_POS,
-            type: 'value',
-            exprType: type,
+            kind: 'value',
+            type,
             value: Value.create(type, value),
         },
         attributes: {
-            constexpr: true,
+            const: true,
         },
     });
 }
