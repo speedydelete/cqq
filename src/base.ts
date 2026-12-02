@@ -1,7 +1,16 @@
 
+import './globals.d.ts';
+
 import * as path from 'node:path';
 
 
+export function assertNever(value: never): never {
+    throw new Error(`This error should not occur`);
+}
+
+
+// TypeScript IntelliSense for Web is stupid sometimes
+// @ts-ignore
 export const BASE_INTERNAL_PATH = path.normalize(import.meta.dirname);
 
 export function getInternalPath(...parts: string[]): string {
@@ -90,15 +99,23 @@ export function resolvePos(pos: WithPos): Position {
 }
 
 
+export type ErrorType =
+    | 'SyntaxError'
+    | 'TypeError'
+    | 'NameError'
+;
+
 export class CQQError extends Error {
 
     name: string = 'CQQError';
     [Symbol.toStringTag]: string = 'CQQError';
 
+    type: ErrorType;
     pos: Position;
 
-    constructor(pos: Position, message: string) {
+    constructor(pos: Position, type: ErrorType, message: string) {
         super(message);
+        this.type = type;
         this.pos = pos;
     }
 
@@ -115,11 +132,11 @@ export class CQQError extends Error {
 
 }
 
-export function error(pos: WithPos, message: string): never {
+export function error(pos: WithPos, type: ErrorType, message: string): never {
     if ('pos' in pos) {
         pos = pos.pos;
     }
-    throw new CQQError(pos, message);
+    throw new CQQError(pos, type, message);
 }
 
 
@@ -159,7 +176,7 @@ export const BINARY_OPERATORS = new Set([
     // assignment
     '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=',
     // member access
-    '.', '->', '::',
+    '.', '::',
 ] as const);
 export type BinaryOperator = typeof BINARY_OPERATORS extends Set<infer T> ? T : never;
 
@@ -192,8 +209,6 @@ export const OPERATORS = new Set([
     // other
         // postfix
         '[]', '()',
-        // ternary conditional
-        '?:',
 ] as const);
 
 export type Operator = typeof OPERATORS extends Set<infer T> ? T : never;
@@ -226,10 +241,7 @@ export const SYMBOLS = new Set([
         // assignment
         '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=',
         // member access
-        '.', '->', '::',
-    // other
-        // ternary conditional operator
-        '?', ':',
+        '.', '::',
 ] as const);
 
 export type CQQSymbol = typeof SYMBOLS extends Set<infer T> ? T : never;
@@ -239,11 +251,11 @@ export const KEYWORDS = new Set([
     // 'null', 'false', 'true',
     // 'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
     // operators
-    'mut', 'volatile', 'decltype', 'typeof', 
+    'mut', 'volatile', 'decltype', 'typeof',
     // declarations
     'const', 'struct', 'union', 'enum', 'class', 'namespace', 'template', 'extends', 'operator', 'global',
     // control flow
-    'if', 'else', 'for', 'while', 'break', 'continue', 'match',
+    'if', 'else', 'loop', 'while', 'for', 'break', 'continue', 'return', 'match',
     // modules
     'module', 'import', 'export',
 ] as const);

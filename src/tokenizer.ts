@@ -168,12 +168,12 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
             value = parseEscapeSequence(text).charCodeAt(0);
         } else {
             if (text.length !== 1) {
-                error(pos, `Invalid character literal: ${text} (more than one character)`);
+                error(pos, 'SyntaxError', `Invalid character literal: ${text} (more than one character)`);
             }
             value = text.charCodeAt(0);
         }
         if (value > (1n ** BigInt(i8.bits))) {
-            error(pos, `Invalid character literal: ${text} (resolves to ${value} which is out of range of char)`);
+            error(pos, 'SyntaxError', `Invalid character literal: ${text} (resolves to ${value} which is out of range of char)`);
         }
         return {
             pos,
@@ -247,12 +247,12 @@ export function tokenize(filePath: string, code: string): Token[] {
                 }
             }
             if (!found) {
-                error(pos, `Invalid token`);
+                error(pos, 'SyntaxError', `Invalid token`);
             }
         }
     }
     if (multiLineComment) {
-        error(multiLineComment, `Unterminated multi-line comment`);
+        error(multiLineComment, 'SyntaxError', `Unterminated multi-line comment`);
     }
     return out;
 }

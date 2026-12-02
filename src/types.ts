@@ -1,5 +1,5 @@
 
-import {deepCopy, Position, EOF, CQQSymbol, Keyword} from './base.js';
+import {assertNever, deepCopy, Position, EOF, CQQSymbol, Keyword} from './base.js';
 import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, bytesToString, ByteArray} from './memory.js';
 
 
@@ -266,7 +266,7 @@ export namespace t {
 
     export type Referenceable = Object | Function;
 
-    export interface Reference extends BaseType<'reference'> {
+    export interface Reference extends BaseObject<'reference'> {
         to: Referenceable;
     }
 
@@ -275,6 +275,11 @@ export namespace t {
             type: 'reference',
             _key: `(${getKey(type)})&`,
             name: undefined,
+            size: POINTERS.size,
+            align: POINTERS.align,
+            preferredAlign: POINTERS.preferredAlign,
+            mut: false,
+            volatile: false,
             to: type,
         };;
     }
@@ -304,14 +309,16 @@ export namespace t {
 
     export type Parameter = ir.Parameter;
 
+    export type FunctionReturnType = Object | Never;
+
     export interface Function extends BaseType<'function'> {
-        returnType: Object;
+        returnType: FunctionReturnType;
         params: Parameter[];
     }
 
-    export function function_(returnType: Object, params: Parameter[]): Function {
+    export function function_(returnType: FunctionReturnType, params: Parameter[]): Function {
         let key = `(${getKey(returnType)})(${params.map(param => {
-            let out = `(${getKey(param.paramType)})`;
+            let out = `(${getKey(param.type)})`;
             if (param.name) {
                 out += ` ${param.name}`;
             }
@@ -334,7 +341,7 @@ export namespace t {
     };
 
     export interface Struct extends BaseObject<'struct'> {
-        inheritsFrom: StructMember<Struct>[];
+        inheritsFrom: StructMember[];
         members: StructMember[];
     }
 
@@ -616,18 +623,6 @@ export namespace t {
         return getKey(x) === getKey(y);
     }
 
-    export function isObject(type: Type): type is Object {
-        return !(type.type === 'never' || type.type === 'reference' || type.type === 'function');
-    }
-
-    export function isPrimitive(type: Type): type is Primitive {
-        return type.type === 'never' || type.type === 'void' || type.type === 'bool' || type.type === 'int' || type.type === 'uint' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64' || type.type === 'auto';
-    }
-
-    export function isFloating(type: Type): type is Floating {
-        return type.type === 'float16' || type.type === 'float32' || type.type === 'float64';
-    }
-
     function indent(value: string): string {
         return value.split('\n').map(line => `    ${line}`).join('\n');
     }
@@ -640,58 +635,67 @@ export namespace t {
                 return _toString(type, depth - 1, true);
             }
         }
-        if (type.type === 'never' || type.type === 'auto') {
-            return type.type;
-        } else if (type.type === 'function') {
-            return `(${_toString(type.returnType, depth - 1, false)}(${type.params.map(param => {
-                let out = _toString(param.paramType, depth - 1, false);
-                if (param.name !== undefined) {
-                    out += ` ${param.name}`;
-                }
-                return out;
-            }).join(', ')}))`;
-        } else if (type.type === 'reference') {
-            return `${_toString(type, depth - 1, false)}&`;
-        }
         let out: string;
-        if (type.type === 'void' || type.type === 'bool' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64') {
-            out = type.type;
-        } else if (type.type === 'int' || type.type === 'uint') {
-            out = `${type.type}${type.bits}`;
-        } else if (type.type === 'pointer') {
-            out = `${_toString(type, depth - 1, false)}*`;
-        } else if (type.type === 'array') {
-            out = `${_toString(type, depth - 1, false)}[${type.len}]`;
-        } else if (type.type === 'struct') {
-            out = `struct`;
-            if (type.inheritsFrom.length > 0) {
-                out += ` extends ${type.inheritsFrom.map(value => _toString(value.type, depth - 1, false)).join(', ')}`;
-            }
-            if (type.members.length === 0) {
-                out += ` {}`;
-            } else {
-                out += ` {\n`;
-                for (let member of type.members) {
-                    out += `    ${indent(_toString(member.type, depth - 1, false))}`;
-                    if (member.name !== undefined) {
-                        out += ` ${member.name}`;
+        switch (type.type) {
+            case 'never':
+            case 'auto': {
+                return type.type;
+            } case 'function': {
+                return `(${_toString(type.returnType, depth - 1, false)}(${type.params.map(param => {
+                    let out = _toString(param.type, depth - 1, false);
+                    if (param.name !== undefined) {
+                        out += ` ${param.name}`;
                     }
-                    out += ';\n';
+                    return out;
+                }).join(', ')}))`;
+            } case 'reference': {
+                return `${_toString(type, depth - 1, false)}&`;
+            }
+            case 'void':
+            case 'bool':
+            case 'float16':
+            case 'float32':
+            case 'float64': {
+                out = type.type;
+            } break;
+            case 'int':
+            case 'uint': {
+                out = `${type.type}${type.bits}`;
+            } break; case 'pointer': {
+                out = `${_toString(type, depth - 1, false)}*`;
+            } break; case 'array': {
+                out = `${_toString(type, depth - 1, false)}[${type.len}]`;
+            } break; case 'struct': {
+                out = `struct`;
+                if (type.inheritsFrom.length > 0) {
+                    out += ` extends ${type.inheritsFrom.map(value => _toString(value.type, depth - 1, false)).join(', ')}`;
+                }
+                if (type.members.length === 0) {
+                    out += ` {}`;
+                } else {
+                    out += ` {\n`;
+                    for (let member of type.members) {
+                        out += `    ${indent(_toString(member.type, depth - 1, false))}`;
+                        if (member.name !== undefined) {
+                            out += ` ${member.name}`;
+                        }
+                        out += ';\n';
+                    }
+                    out += '}';
+                }
+            } break; case 'union': {
+                out = `union {\n`;
+                for (let member of type.members) {
+                    out += `    ${indent(_toString(member.type, depth - 1, false))};\n`;
                 }
                 out += '}';
+            } break; case 'slice': {
+                out = `${_toString(type.items, depth - 1, false)}[]`;
+            } break; case 'sum': {
+                out = type.members.map(value => _toString(value, depth - 1, false)).join('|');
+            } break; default: {
+                assertNever(type);
             }
-        } else if (type.type === 'union') {
-            out = `union {\n`;
-            for (let member of type.members) {
-                out += `    ${indent(_toString(member.type, depth - 1, false))};\n`;
-            }
-            out += '}';
-        } else if (type.type === 'slice') {
-            out = `${_toString(type.items, depth - 1, false)}[]`;
-        } else if (type.type === 'sum') {
-            out = type.members.map(value => _toString(value, depth - 1, false)).join('|');
-        } else {
-            throw new Error(`Invalid type: '${type satisfies never}'`);
         }
         if (type.volatile) {
             out = `volatile ${out}`;
@@ -704,6 +708,32 @@ export namespace t {
 
     export function toString(type: Type, depth: number = 0): string {
         return _toString(type, depth, true);
+    }
+
+    export function isObject(type: Type): type is Object {
+        return !(type.type === 'never' || type.type === 'reference' || type.type === 'function');
+    }
+
+    export function isPrimitive(type: Type): type is Primitive {
+        return type.type === 'never' || type.type === 'void' || type.type === 'bool' || type.type === 'int' || type.type === 'uint' || type.type === 'float16' || type.type === 'float32' || type.type === 'float64' || type.type === 'auto';
+    }
+
+    export function isFloating(type: Type): type is Floating {
+        return type.type === 'float16' || type.type === 'float32' || type.type === 'float64';
+    }
+
+    export function add(types: Type[]): Type {
+        types = types.filter(type => type.type !== 'never');
+        if (types.length === 0) {
+            return t.never;
+        } else if (types.length === 1) {
+            return types[0];
+        } else {
+            if (types.some(type => type.type === 'function')) {
+                throw new Error(`Cannot sum type of types that are mixed between object and function`);
+            }
+            return t.sum(types as t.Object[]);
+        }
     }
 
     export let methods = new Map<string, ir.AnyFunctionDeclaration[]>();
@@ -762,155 +792,171 @@ export type WriteJSValueOfType<T extends t.Object> =
 ;
 
 function _readValue(type: t.Object, value: ByteArray, offset: number): AnyJSValueOfType {
-    if (type.type === 'void') {
-        return undefined;
-    } else if (type.type === 'bool') {
-        return Boolean(value.getByte(offset));
-    } else if (type.type === 'int') {
-        return value.getInt(offset, type.bits);
-    } else if (type.type === 'uint') {
-        return value.getUint(offset, type.bits);   
-    } else if (type.type === 'float16') {
-        return value.getFloat16(offset);
-    } else if (type.type === 'float32') {
-        return value.getFloat32(offset);
-    } else if (type.type === 'float64') {
-        return value.getFloat64(offset);
-    } else if (type.type === 'auto') {
-        throw new Error(`Cannot read auto`);
-    } else if (type.type === 'pointer') {
-        return value.slice(offset, offset + POINTERS.size);
-    } else if (type.type === 'array') {
-        let out: AnyJSValueOfType[] = [];
-        for (let i = 0; i < type.len; i++) {
-            out.push(_readValue(type.items, value, offset + i * type.itemSize));
-        }
-        return out;
-    } else if (type.type === 'struct') {
-        let out: {[key: string]: AnyJSValueOfType} = {};
-        for (let member of type.inheritsFrom) {
-            if (member.name !== undefined) {
-                Object.assign(out, _readValue(member.type, value, offset + member.offset));
+    switch (type.type) {
+        case 'void': {
+            return undefined;
+        } case 'bool': {
+            return Boolean(value.getByte(offset));
+        } case 'int': {
+            return value.getInt(offset, type.bits);
+        } case 'uint': {
+            return value.getUint(offset, type.bits);
+        } case 'float16': {
+            return value.getFloat16(offset);
+        } case 'float32': {
+            return value.getFloat32(offset);
+        } case 'float64': {
+            return value.getFloat64(offset);
+        } case 'auto': {
+            throw new Error(`Cannot read auto`);
+        } case 'pointer': {
+            return value.slice(offset, offset + POINTERS.size);
+        } case 'reference': {
+            return value.slice(offset, offset + POINTERS.size);
+        } case 'array': {
+            let out: AnyJSValueOfType[] = [];
+            for (let i = 0; i < type.len; i++) {
+                out.push(_readValue(type.items, value, offset + i * type.itemSize));
             }
-        }
-        for (let member of type.members) {
-            if (member.name !== undefined) {
-                out[member.name] = _readValue(member.type, value, offset + member.offset);
+            return out;
+        } case 'struct': {
+            let out2: {[key: string]: AnyJSValueOfType} = {};
+            for (let member of type.inheritsFrom) {
+                if (member.name !== undefined) {
+                    Object.assign(out2, _readValue(member.type, value, offset + member.offset));
+                }
             }
+            for (let member of type.members) {
+                if (member.name !== undefined) {
+                    out2[member.name] = _readValue(member.type, value, offset + member.offset);
+                }
+            }
+            return out2;
+        } case 'union': {
+            return value.slice(offset, offset + type.size);
+        } case 'slice': {
+            let len = Number(value.getUint(offset + type.lenOffset, t.size.bits));
+            let data = value.derefAsPointer(offset + type.ptrOffset, type.size);
+            let out: AnyJSValueOfType[] = [];
+            for (let i = 0; i < len; i++) {
+                out.push(_readValue(type.items, data, i * type.itemSize));
+            }
+            return out;
+        } case 'sum': {
+            let tagValue = Number(value.getUint(offset + type.tagOffset, type.tagType.bits));
+            let outType = type.members[tagValue];
+            let outValue =  value.slice(offset + type.valueOffset, offset + type.valueOffset + outType.size);
+            return new Value(outType, outValue);
+        } default: {
+            assertNever(type);
         }
-    } else if (type.type === 'union') {
-        return value.slice(offset, offset + type.size);
-    } else if (type.type === 'slice') {
-        let len = Number(value.getUint(offset + type.lenOffset, t.size.bits));
-        let data = value.derefAsPointer(offset + type.ptrOffset, type.size);
-        let out: AnyJSValueOfType[] = [];
-        for (let i = 0; i < len; i++) {
-            out.push(_readValue(type.items, data, i * type.itemSize));
-        }
-    } else if (type.type === 'sum') {
-        let tagValue = Number(value.getUint(offset + type.tagOffset, type.tagType.bits));
-        let outType = type.members[tagValue];
-        let outValue =  value.slice(offset + type.valueOffset, offset + type.valueOffset + outType.size);
-        return new Value(outType, outValue);
-    } else {
-        throw new Error(`Invalid type: '${type satisfies never}'`);
     }
 }
 
 function _writeValue(out: ByteArray, offset: number, type: t.Object, value: AnyJSValueOfType): void {
-    if (type.type === 'void') {
-        // do nothing
-    } else if (type.type === 'bool') {
-        if (typeof value !== 'boolean') {
-            throw new Error(`Invalid JS value for writing to CQQ boolean type: '${value}' of type ${typeof value} (expected boolean)`);
-        }
-        out.setInt(offset, 8, (value as boolean) ? 1n : 0n);
-    } else if (type.type === 'int') {
-        if (!(typeof value === 'number' || typeof value === 'bigint')) {
-            throw new Error(`Invalid JS value for writing to CQQ int type: '${value}' of type ${typeof value} (expected number or bigint)`);
-        }
-        out.setInt(offset, type.bits, BigInt(value));
-    } else if (type.type === 'uint') {
-        if (!(typeof value === 'number' || typeof value === 'bigint')) {
-            throw new Error(`Invalid JS value for writing to CQQ uint type: '${value}' of type ${typeof value} (expected number or bigint)`);
-        }
-        out.setUint(offset, type.bits, BigInt(value));
-    } else if (type.type === 'float16') {
-        if (typeof value !== 'number') {
-            throw new Error(`Invalid JS value for writing to CQQ float16 type: '${value}' of type ${typeof value} (expected number)`);
-        }
-        out.setFloat16(offset, value);
-    } else if (type.type === 'float32') {
-        if (typeof value !== 'number') {
-            throw new Error(`Invalid JS value for writing to CQQ float32 type: '${value}' of type ${typeof value} (expected number)`);
-        }
-        out.setFloat32(offset, value);
-    } else if (type.type === 'float64') {
-        if (typeof value !== 'number') {
-            throw new Error(`Invalid JS value for writing to CQQ float64 type: '${value}' of type ${typeof value} (expected number)`);
-        }
-        out.setFloat64(offset, value);
-    } else if (type.type === 'auto') {
-        throw new Error(`Cannot write auto`);
-    } else if (type.type === 'pointer') {
-        if (!(value instanceof ByteArray)) {
-            throw new Error(`Invalid JS value for writing to CQQ pointer type: '${value}' of type ${typeof value} (expected ByteArray)`);
-        }
-        out.setSlice(offset, value);
-    } else if (type.type === 'array') {
-        for (let i = 0; i < type.len; i++) {
-            _writeValue(out, offset + i * type.itemSize, type.items, (value as AnyJSValueOfType[])[i]);
-        }
-    } else if (type.type === 'struct') {
-        if (!(typeof value === 'object' && value !== null)) {
-            throw new Error(`Invalid JS value for writing to CQQ struct type: '${value}' of type ${typeof value} (expected object)`);
-        }
-        for (let inheritsMember of type.inheritsFrom) {
-            let struct = inheritsMember.type;
-            for (let member of struct.members) {
+    switch (type.type) {
+        case 'void': {
+            break;
+        } case 'bool': {
+            if (typeof value !== 'boolean') {
+                throw new Error(`Invalid JS value for writing to CQQ boolean type: '${value}' of type ${typeof value} (expected boolean)`);
+            }
+            out.setInt(offset, 8, (value as boolean) ? 1n : 0n);
+        } break; case 'int': {
+            if (!(typeof value === 'number' || typeof value === 'bigint')) {
+                throw new Error(`Invalid JS value for writing to CQQ int type: '${value}' of type ${typeof value} (expected number or bigint)`);
+            }
+            out.setInt(offset, type.bits, BigInt(value));
+        } break; case 'uint': {
+            if (!(typeof value === 'number' || typeof value === 'bigint')) {
+                throw new Error(`Invalid JS value for writing to CQQ uint type: '${value}' of type ${typeof value} (expected number or bigint)`);
+            }
+            out.setUint(offset, type.bits, BigInt(value));
+        } break; case 'float16': {
+            if (typeof value !== 'number') {
+                throw new Error(`Invalid JS value for writing to CQQ float16 type: '${value}' of type ${typeof value} (expected number)`);
+            }
+            out.setFloat16(offset, value);
+        } break; case 'float32': {
+            if (typeof value !== 'number') {
+                throw new Error(`Invalid JS value for writing to CQQ float32 type: '${value}' of type ${typeof value} (expected number)`);
+            }
+            out.setFloat32(offset, value);
+        } break; case 'float64': {
+            if (typeof value !== 'number') {
+                throw new Error(`Invalid JS value for writing to CQQ float64 type: '${value}' of type ${typeof value} (expected number)`);
+            }
+            out.setFloat64(offset, value);
+        } break; case 'auto': {
+            throw new Error(`Cannot write auto`);
+        } case 'pointer': {
+            if (!(value instanceof ByteArray)) {
+                throw new Error(`Invalid JS value for writing to CQQ pointer type: '${value}' of type ${typeof value} (expected ByteArray)`);
+            }
+            out.setSlice(offset, value);
+        } break; case 'reference': {
+            if (!(value instanceof ByteArray)) {
+                throw new Error(`Invalid JS value for writing to CQQ reference type: '${value}' of type ${typeof value} (expected ByteArray)`);
+            }
+            out.setSlice(offset, value);
+        } break; case 'array': {
+            for (let i = 0; i < type.len; i++) {
+                _writeValue(out, offset + i * type.itemSize, type.items, (value as AnyJSValueOfType[])[i]);
+            }
+        } break; case 'struct': {
+            if (!(typeof value === 'object' && value !== null)) {
+                throw new Error(`Invalid JS value for writing to CQQ struct type: '${value}' of type ${typeof value} (expected object)`);
+            }
+            for (let inheritsMember of type.inheritsFrom) {
+                let struct = inheritsMember.type;
+                if (struct.type !== 'struct') {
+                    throw new Error(`Cannot construct CQQ struct that inherits from a non-struct type`);
+                }
+                for (let member of struct.members) {
+                    if (member.name === undefined) {
+                        throw new Error(`Cannot construct CQQ struct with unnamed members`);
+                    }
+                    if (!(member.name in value)) {
+                        throw new Error(`CQQ struct key '${member.name}' is missing in JS initializer`);
+                    }
+                    let offset = inheritsMember.offset + member.offset;
+                    let toWrite = (value as {[key: string]: AnyJSValueOfType})[member.name];
+                    _writeValue(out, offset, member.type, toWrite);
+                }
+            }
+            for (let member of type.members) {
                 if (member.name === undefined) {
                     throw new Error(`Cannot construct CQQ struct with unnamed members`);
                 }
                 if (!(member.name in value)) {
                     throw new Error(`CQQ struct key '${member.name}' is missing in JS initializer`);
                 }
-                let offset = inheritsMember.offset + member.offset;
                 let toWrite = (value as {[key: string]: AnyJSValueOfType})[member.name];
-                _writeValue(out, offset, member.type, toWrite);
+                _writeValue(out, member.offset, member.type, toWrite);
             }
-        }
-        for (let member of type.members) {
-            if (member.name === undefined) {
-                throw new Error(`Cannot construct CQQ struct with unnamed members`);
+        } break; case 'union': {
+            if (value instanceof ByteArray) {
+                out.setSlice(offset, value);
+            } else if (value instanceof Value) {
+                _writeValue(out, offset, value.type, value.value);
+            } else {
+                throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected ByteArray or Value)`);
             }
-            if (!(member.name in value)) {
-                throw new Error(`CQQ struct key '${member.name}' is missing in JS initializer`);
+        } break; case 'slice': {
+            throw new Error(`Slices are not supported at compile time yet`);
+        } case 'sum': {
+            if (!(value instanceof Value)) {
+                throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected Value)`);
             }
-            let toWrite = (value as {[key: string]: AnyJSValueOfType})[member.name];
-            _writeValue(out, member.offset, member.type, toWrite);
+            let tagValue = type.members.findIndex(member => t.getKey(member) === t.getKey(type));
+            if (tagValue === undefined) {
+                throw new Error(`Cannot write value of type '${t.toString(value.type)}' to sum type '${t.toString(type)}`);
+            }
+            out.setUint(offset + type.tagOffset, type.tagType.bits, BigInt(tagValue));
+            out.setSlice(offset + type.valueOffset, value.value);
+        } break; default: {
+            assertNever(type);
         }
-    } else if (type.type === 'union') {
-        if (value instanceof ByteArray) {
-            out.setSlice(offset, value);
-        } else if (value instanceof Value) {
-            _writeValue(out, offset, value.type, value.value);
-        } else {
-            throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected ByteArray or Value)`);
-        }
-    } else if (type.type === 'slice') {
-        throw new Error(`Slices are not supported at compile time yet`);
-    } else if (type.type === 'sum') {
-        if (!(value instanceof Value)) {
-            throw new Error(`Invalid JS value for writing to CQQ union type: '${value}' of type ${typeof value} (expected Value)`);
-        }
-        let tagValue = type.members.findIndex(member => t.getKey(member) === t.getKey(type));
-        if (tagValue === undefined) {
-            throw new Error(`Cannot write value of type '${t.toString(value.type)}' to sum type '${t.toString(type)}`);
-        }
-        out.setUint(offset + type.tagOffset, type.tagType.bits, BigInt(tagValue));
-        out.setSlice(offset + type.valueOffset, value.value);
-    } else {
-        throw new Error(`Invalid type: '${type satisfies never}'`);
     }
 }
 
@@ -1219,18 +1265,22 @@ export function tokenToString(token: Token | EOF): string {
 
 export namespace ir {
 
-    export interface BaseNode<Type extends string> {
+    // core nodes
+
+    export interface BaseNode<Kind extends string> {
         pos: Position;
-        type: Type;
+        kind: Kind;
     }
 
-    export interface BaseExpression<Type extends string> extends BaseNode<Type> {
-        exprType: t.Type;
+    export interface BaseExpression<Kind extends string> extends BaseNode<Kind> {
+        type: Type;
     }
 
     export interface Identifier extends BaseNode<'identifier'> {
         name: string;
     }
+
+    // primary expressions
 
     export interface Reference extends BaseExpression<'reference'> {
         value: Declaration;
@@ -1239,6 +1289,8 @@ export namespace ir {
     export interface Value extends BaseExpression<'value'> {
         value: (typeof import('./types.js'))['Value'] extends new (...args: any[]) => infer T ? T : never;
     }
+
+    // operators
 
     export type MemberOperator = '.' | '::';
 
@@ -1253,58 +1305,53 @@ export namespace ir {
         args: (Expression | undefined)[];
     }
 
+    // blocks
+
     export interface Block extends BaseExpression<'block'> {
         scope: Scope;
-        data: Statement[];
+        data: Expression[];
     }
 
-    export type Expression = Reference | Value | Member | Call | Block;
-
-    // used while parsing but not in the main tree
-    export interface KeywordArgument extends BaseNode<'keyword-argument'> {
-        name: Identifier;
-        value: Expression;
-    }
-    export type Argument = Expression | KeywordArgument;
+    // declarations
 
     export interface Parameter extends BaseNode<'parameter'> {
-        paramType: t.Object;
+        type: t.Object;
         name: Identifier | undefined;
         defaultValue: Expression | undefined;
     }
 
-    export interface TemplateParameter extends BaseNode<'template-parameter'> {
-        paramType: Type;
-        name?: Identifier;
-    }
-
     export interface AttributeData {
-        constexpr: boolean;
+        const: boolean;
     }
 
-    export interface BaseDeclaration<Type extends string> extends BaseNode<Type> {
+    export const DEFAULT_ATTRIBUTES: AttributeData = {
+        const: false,
+    };
+
+    export interface BaseDeclaration<Kind extends string> extends BaseExpression<Kind> {
         scope: Scope;
         name: Identifier;
+        attributes: AttributeData;
     }
 
     export interface VariableDeclaration extends BaseDeclaration<'variable-declaration'> {
-        varType: t.Object;
-        varValue: Expression | undefined;
-        attributes: AttributeData;
+        type: t.Object;
+        value: Expression | undefined;
     }
 
     export interface TemplateVariableDeclaration extends BaseDeclaration<'template-variable-declaration'> {
         templateParams: Parameter[];
         varType: Token[];
         varValue: Token[] | undefined;
-        attributes: AttributeData;
     }
 
     export type AnyVariableDeclaration = VariableDeclaration | TemplateVariableDeclaration;
 
     export interface FunctionDeclaration extends BaseDeclaration<'function-declaration'> {
-        funcType: t.Function;
-        attributes: AttributeData;
+        type: t.Function;
+        returnType: t.FunctionReturnType;
+        params: Parameter[];
+        data: Expression[];
     }
 
     export interface TemplateFunctionDeclaration extends BaseDeclaration<'template-function-declaration'> {
@@ -1312,7 +1359,6 @@ export namespace ir {
         returnType: Token[];
         params: Token[][];
         value: Token[];
-        attributes: AttributeData;
     }
 
     export type AnyFunctionDeclaration = FunctionDeclaration | TemplateFunctionDeclaration;
@@ -1321,9 +1367,57 @@ export namespace ir {
     export type TemplateDeclaration = TemplateVariableDeclaration | TemplateFunctionDeclaration;
     export type AnyDeclaration = Declaration | TemplateDeclaration;
 
-    export type Statement = Expression | AnyDeclaration;
+    // control flow
 
-    export type Node = Identifier | Statement | KeywordArgument | Parameter | TemplateParameter;
+    export interface If extends BaseExpression<'if'> {
+        condition: Expression;
+        ifTrue: Block;
+        ifFalse: Block | undefined;
+    }
+
+    export interface Loop extends BaseExpression<'loop'> {
+        data: Block;
+    }
+
+    export interface While extends BaseExpression<'while'> {
+        condition: Expression;
+        data: Block;
+    }
+
+    export interface ForIn extends BaseExpression<'for-in'> {
+        variable: VariableDeclaration;
+        iterator: Expression;
+        data: Block;
+    }
+
+    export interface Break extends BaseExpression<'break'> {
+        value: Expression | undefined;
+    }
+
+    export interface Continue extends BaseExpression<'continue'> {
+        // empty
+    }
+
+    export interface Return extends BaseExpression<'return'> {
+        value: (Omit<Expression, 'type'> & {type: t.FunctionReturnType}) | undefined;
+    }
+
+    // used while parsing but not in the main tree
+
+    export interface KeywordArgument extends BaseNode<'keyword-argument'> {
+        name: Identifier;
+        value: Expression;
+    }
+
+    export type Argument = Expression | KeywordArgument;
+
+    // combined types
+
+    export type Expression = Reference | Value | Member | Call | Block | AnyDeclaration | If | Loop | While | ForIn | Break | Continue | Return;
+
+    export type Node = Identifier | Expression | Parameter | KeywordArgument;
+
+    // scopes
 
     export type ScopeDeclarationData = AnyVariableDeclaration[] | AnyFunctionDeclaration[];
 
