@@ -1372,7 +1372,7 @@ export namespace ir {
     export interface If extends BaseExpression<'if'> {
         condition: Expression;
         ifTrue: Block;
-        ifFalse: Block | undefined;
+        ifFalse: Block | If | undefined;
     }
 
     export interface Loop extends BaseExpression<'loop'> {

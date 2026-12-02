@@ -202,6 +202,7 @@ export class Parser extends BaseParser {
     scope: ir.Scope;
 
     returnStatements: ir.Return[] | undefined = undefined;
+    breakStatements: ir.Break[] | undefined = undefined
 
     constructor(tokens: Token[], scope: ir.Scope) {
         super(tokens);
@@ -729,6 +730,12 @@ export class Parser extends BaseParser {
         this.scope = new ir.Scope(this.scope);
         let pos = this.getCurrentPosition();
         let data = this.block();
+        let type: Type;
+        if (data.length === 0) {
+            type = t.void_;
+        } else {
+            type = data[data.length - 1].type;
+        }
         let out: ir.Block = {
             pos,
             kind: 'block',
@@ -741,21 +748,61 @@ export class Parser extends BaseParser {
     }
 
     ifExpression(): ir.If {
-        this.eat('if');
+        let token = this.eat('if');
         let condition = this.expression();
-        let ifTrue = this.block();
-        let ifFalse: ir.Block | undefined = undefined;
+        let ifTrue = this.blockExpression();
+        let ifFalse: ir.Block | ir.If | undefined = undefined;
+        let type = ifTrue.type;
         if (this.match('else')) {
-            ifFalse = this.blockExpression();
+            this.advance();
+            if (this.match('if')) {
+                ifFalse = this.ifExpression();
+            } else {
+                ifFalse = this.blockExpression();
+            }
+            type = t.add([type, ifFalse.type]);
         }
+        return {
+            pos: token.pos,
+            kind: 'if',
+            type,
+            condition,
+            ifTrue,
+            ifFalse,
+        };
     }
 
     loopExpression(): ir.Loop {
-
+        let oldBreakStatements = this.breakStatements;
+        this.breakStatements = [];
+        let token = this.eat('loop');
+        let data = this.blockExpression();
+        let type = t.add(this.breakStatements.map(x => x.value === undefined ? t.void_ : x.value.type));
+        let out: ir.Loop = {
+            pos: token.pos,
+            kind: 'loop',
+            type,
+            data,
+        };
+        this.breakStatements = oldBreakStatements;
+        return out;
     }
 
     whileExpression(): ir.While {
-
+        let token = this.eat('while');
+        let condition = this.expression();
+        let oldBreakStatements = this.breakStatements;
+        this.breakStatements = [];
+        let data = this.blockExpression();
+        let out: ir.While = {
+            pos: token.pos,
+            kind: 'while',
+            type: t.never,
+            condition,
+            data,
+        };
+        this.breakStatements = oldBreakStatements;
+        return out;
     }
 
     forInExpression(): ir.ForIn {
@@ -1259,12 +1306,17 @@ export class Parser extends BaseParser {
         if (!this.match(';', '}')) {
             value = this.expression();
         }
-        return {
+        let out: ir.Break = {
             pos: token.pos,
             kind: 'break',
             type: t.never,
             value,
         };
+        if (this.breakStatements === undefined) {
+            this.error(token, 'SyntaxError', `Cannot use break outside of a loop`);
+        }
+        this.breakStatements.push(out);
+        return out;
     }
 
     expression(): Expression {
@@ -1274,6 +1326,9 @@ export class Parser extends BaseParser {
             return this.breakExpression();
         } else if (this.match('continue')) {
             let token = this.advance();
+            if (this.breakStatements === undefined) {
+                this.error(token, 'SyntaxError', `Cannot use continue outside of a loop`);
+            }
             return {
                 pos: token.pos,
                 kind: 'continue',
