@@ -80,11 +80,10 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
     pos = structuredClone(pos);
     let string = parseStringLiteral(text);
     if (string !== false) {
-        let value = new Value(t.string, string);
         return {
             pos,
             type: 'string-literal',
-            value,
+            string: new Value(t.string, string),
             raw: text,
         };
     }
@@ -95,7 +94,7 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
             return {
                 pos,
                 type: 'keyword',
-                value: text as Keyword,
+                keyword: text as Keyword,
             };
         } else {
             return {
@@ -135,13 +134,13 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
         } else {
             type = text.includes('.') ? t.float64 : t.int_;
         }
-        let value: Value;
+        let number: Value<t.Number>;
         if (t.isFloating(type)) {
             let num = Number(text);
             if (Number.isNaN(num)) {
                 throw new Error(`Invalid number literal: '${raw}'`);
             }
-            value = Value.create(type, num);
+            number = Value.create(type, num);
         } else {
             let num: bigint;
             try {
@@ -153,12 +152,12 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
                     throw error;
                 }
             }
-            value = Value.create(type, num);
+            number = Value.create(type, num);
         }
         return {
             pos,
             type: 'number-literal',
-            value,
+            number,
             raw,
         };
     } else if (text.match(CHARACTER_LITERAL_REGEX)) {
@@ -178,14 +177,14 @@ function tryToConvertToSingleToken(pos: Position, text: string): Token | 'whites
         return {
             pos,
             type: 'number-literal',
-            value: Value.create(t.char, value),
+            number: Value.create(t.char, value),
             raw: text,
         };
     } else if (SYMBOLS.has(text as CQQSymbol)) {
         return {
             pos,
             type: 'symbol',
-            value: text as CQQSymbol,
+            symbol: text as CQQSymbol,
         };
     } else {
         return false;
@@ -201,7 +200,13 @@ export function tokenize(filePath: string, code: string): Token[] {
         let line = Array.from(lines[lineNumber]);
         let col = 0;
         while (line.length > 0) {
-            let pos = {file: filePath, line: lineNumber, col};
+            let pos: Position = {
+                file: filePath,
+                line: lineNumber,
+                col,
+                func: undefined,
+                invokedAt: undefined,
+            };
             let char = line[0];
             if (multiLineComment) {
                 if (char === '*' && line[1] === '/') {

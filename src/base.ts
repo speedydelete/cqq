@@ -5,7 +5,7 @@ import * as path from 'node:path';
 
 
 export function assertNever(value: never): never {
-    throw new Error(`This error should not occur`);
+    throw new Error(`Unreachable code reached`);
 }
 
 
@@ -71,8 +71,16 @@ export interface SimplePosition {
     file: string;
     line: number;
     col: number;
-    func?: string;
+    func: string | undefined;
 }
+
+export interface Position extends SimplePosition {
+    invokedAt: SimplePosition[] | undefined;
+}
+
+export type HasPos = {pos: Position};
+
+export type WithPos = Position | HasPos;
 
 export function simplePositionToString(pos: SimplePosition): string {
     let out = `at ${pos.file}:${pos.line}:${pos.col}`;
@@ -82,13 +90,15 @@ export function simplePositionToString(pos: SimplePosition): string {
     return out;
 }
 
-export interface Position extends SimplePosition {
-    invokedAt?: SimplePosition[];
+export function positionToString(pos: Position): string {
+    let out = simplePositionToString(pos);
+    if (pos.invokedAt) {
+        for (let stackPos of pos.invokedAt) {
+            out += '\n' + simplePositionToString(stackPos);
+        }
+    }
+    return out;
 }
-
-export type HasPos = {pos: Position};
-
-export type WithPos = Position | HasPos;
 
 export function resolvePos(pos: WithPos): Position {
     if ('pos' in pos) {
@@ -97,6 +107,14 @@ export function resolvePos(pos: WithPos): Position {
         return pos;
     }
 }
+
+export const INTRINSIC_POS: Position = {
+    file: '',
+    line: 0,
+    col: 0,
+    func: undefined,
+    invokedAt: undefined,
+};
 
 
 export type ErrorType =
@@ -120,14 +138,7 @@ export class CQQError extends Error {
     }
 
     toString(): string {
-        let pos = this.pos;
-        let out = `Error: ${this.message}\n${simplePositionToString(pos)}`;
-        if (pos.invokedAt) {
-            for (let value of pos.invokedAt) {
-                out += '\n' + simplePositionToString(value);
-            }
-        }
-        return out;
+        return `Error: ${this.message}\n${positionToString(this.pos)}`;
     }
 
 }
@@ -251,7 +262,7 @@ export const KEYWORDS = new Set([
     // 'null', 'false', 'true',
     // 'never', 'void', 'bool', 'int', 'uint', 'float16', 'float32', 'float64', 'size', 'ssize', 'char', 'string', 'type', 'any', 'code',
     // operators
-    'mut', 'volatile', 'decltype', 'typeof',
+    'mut', 'volatile', 'decltype', 'typeof', 'declinfo',
     // declarations
     'const', 'struct', 'union', 'enum', 'class', 'namespace', 'template', 'extends', 'operator', 'global',
     // control flow

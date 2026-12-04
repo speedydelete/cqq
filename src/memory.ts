@@ -103,9 +103,9 @@ export class DataLayout {
     _cachedIntegerTypes: Map<number, BitTypeStorageData> = new Map();
 
     getIntegerType(bits: number): BitTypeStorageData {
-        let value = this._cachedIntegerTypes.get(bits);
-        if (value !== undefined) {
-            return value;
+        let cachedData = this._cachedIntegerTypes.get(bits);
+        if (cachedData !== undefined) {
+            return cachedData;
         }
         if (bits >= this._biggestIntegerType.bits) {
             let type = this._biggestIntegerType;
@@ -233,8 +233,8 @@ export class DataLayout {
                 if (match[3] !== undefined) {
                     preferredAlign = Number(match[3]);
                 }
-                let value = new BitTypeStorageData(bits, align, preferredAlign);
-                this.addIntegerType(value);
+                let data = new BitTypeStorageData(bits, align, preferredAlign);
+                this.addIntegerType(data);
             } else if (match = part.match(/^v(\d+):(\d+)(?::(\d+))?$/)) {
                 let bits = Number(match[1]);
                 let align = Number(match[2]);
@@ -242,8 +242,8 @@ export class DataLayout {
                 if (match[3] !== undefined) {
                     preferredAlign = Number(match[3]);
                 }
-                let value = new BitTypeStorageData(bits, align, preferredAlign);
-                this.addIntegerType(value);
+                let data = new BitTypeStorageData(bits, align, preferredAlign);
+                this.addIntegerType(data);
             } else if (part === 've') {
                 this.vectorsAreElementAligned = true;
             } else if (match = part.match(/^f(\d+):(\d+)(?::(\d+))?$/)) {
@@ -253,8 +253,8 @@ export class DataLayout {
                 if (match[3] !== undefined) {
                     preferredAlign = Number(match[3]);
                 }
-                let value = new BitTypeStorageData(bits, align, preferredAlign);
-                this.addIntegerType(value);
+                let data = new BitTypeStorageData(bits, align, preferredAlign);
+                this.addIntegerType(data);
             } else if (match = part.match(/^a:(\d+)(?::(\d+))?$/)) {
                 let align = Number(match[1]);
                 let preferredAlign = align;
@@ -295,11 +295,11 @@ try {
             throw new Error(`Invalid line in C data getter output`);
         }
         let key = match[2];
-        let value = Math.log2(Number(match[3]) + 1);
+        let bits = Math.log2(Number(match[3]) + 1);
         if (match[1] === 'signed') {
-            value += 1;
+            bits += 1;
         }
-        cTypeBits[key] = value;
+        cTypeBits[key] = bits;
     }
 } catch (error) {
     throw new Error(`Failed to get C data`);
@@ -346,9 +346,9 @@ export class ByteArray {
     readonly view: DataView<ArrayBuffer>;
 
     constructor(length: number);
-    constructor(data: number[]);
+    constructor(data: number[] | bigint[]);
     constructor(__internal_do_not_use_this_constructor: ByteArray | ArrayBuffer, offset: number, length: number);
-    constructor(value: number | number[] | ByteArray | ArrayBuffer, offset: number = 0, length: number = 0) {
+    constructor(value: number | number[] | bigint[] | ByteArray | ArrayBuffer, offset: number = 0, length: number = 0) {
         if (value instanceof ByteArray) {
             this.buffer = value.buffer;
             offset += value.offset;
@@ -361,7 +361,12 @@ export class ByteArray {
                 buffer = new ArrayBuffer(value);
             } else {
                 buffer = new ArrayBuffer(value.length);
-                (new Uint8Array(buffer)).set(value);
+                let array = new Uint8Array(buffer);
+                if (typeof value[0] === 'bigint') {
+                    array.set((value as bigint[]).map(Number));
+                } else {
+                    array.set(value as number[]);
+                }
             }
             this.buffer = buffer;
             liveAllocations.add(new WeakRef(buffer));
@@ -423,7 +428,7 @@ export class ByteArray {
         }
     }
 
-   static fromUint(bits: number, value: bigint): ByteArray {
+    static fromUint(bits: number, value: bigint): ByteArray {
         let out = new ByteArray(dataLayout.getIntegerType(bits).size);
         out.setUint(bits, 0, value);
         return out;
@@ -497,7 +502,7 @@ export class ByteArray {
     }
 
     setString(offset: number, value: string): void {
-        this.setSlice(offset, encoder.encode(value));
+        this.set(offset, encoder.encode(value));
     }
 
     static fromString(value: string): ByteArray {
@@ -517,7 +522,7 @@ export class ByteArray {
         return new ByteArray(this, start, end - start);
     }
 
-    setSlice(offset: number, value: ArrayBuffer | ArrayBufferView<ArrayBuffer>): void {
+    set(offset: number, value: ArrayBuffer | ArrayBufferView<ArrayBuffer>): void {
         let array: Uint8Array;
         if (value instanceof ArrayBuffer) {
             array = new Uint8Array(value);
@@ -533,7 +538,7 @@ export class ByteArray {
 
     [DEEP_COPY_SYMBOL](): ByteArray {
         let out = new ByteArray(this.length);
-        out.setSlice(0, this);
+        out.set(0, this);
         return out;
     }
 
@@ -543,6 +548,10 @@ export class ByteArray {
 
     toArray(): Uint8Array {
         return new Uint8Array(this.buffer);
+    }
+
+    toBigIntArray(): bigint[] {
+        return Array.from(new Uint8Array(this.buffer)).map(BigInt);
     }
 
     toString(): string {
@@ -557,8 +566,8 @@ export class ByteArray {
             pointerSpaces.set(this.buffer, space);
             reversePointerSpaces.set(space, this.buffer);
         }
-        let value = (space << POINTER_SPACE_SHIFT) | BigInt(this.offset + offset);
-        return ByteArray.fromUint(POINTERS.bits, value);
+        let rawPointer = (space << POINTER_SPACE_SHIFT) | BigInt(this.offset + offset);
+        return ByteArray.fromUint(POINTERS.bits, rawPointer);
     }
 
     static derefPointer(value: bigint, size: number): ByteArray {
@@ -572,8 +581,8 @@ export class ByteArray {
     }
 
     derefAsPointer(offset: number, size: number): ByteArray {
-        let value = this.getUint(offset, POINTERS.bits);
-        return ByteArray.derefPointer(value, size);
+        let rawPointer = this.getUint(offset, POINTERS.bits);
+        return ByteArray.derefPointer(rawPointer, size);
     }
 
     join(sep: string): string {
@@ -608,8 +617,8 @@ export class Region {
         if (this === other) {
             return true;
         }
-        for (let value of this.regions) {
-            if (value === other || value.contains(other)) {
+        for (let region of this.regions) {
+            if (region === other || region.contains(other)) {
                 return true;
             }
         }

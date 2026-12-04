@@ -3,7 +3,7 @@ import './globals.d.ts';
 
 import {assertNever, Position, WithPos, resolvePos, ErrorType, CQQError, EOF, PrefixOperator, PostfixOperator, BinaryOperator, SYMBOLS, CQQSymbol, KEYWORDS, BasicKeyword} from './base.js';
 import {ByteArray, EMPTY_BYTE_ARRAY} from './memory.js';
-import {t, Type, Value, CQQ_NULL, metatypes, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, ir} from './types.js';
+import {t, Type, Value, SymbolToken, IdentifierToken, KeywordToken, Token, STRING_TOKEN_NAMES, tokenToString, ir} from './types.js';
 import {runConstantExpression} from './runner.js';
 
 type Identifier = ir.Identifier;
@@ -139,11 +139,11 @@ export class BaseParser {
             return false;
         } else if (typeof matcher === 'string') {
             if (SYMBOLS.has(matcher as CQQSymbol)) {
-                return token.type === 'symbol' && token.value === matcher;
+                return token.type === 'symbol' && token.symbol === matcher;
             } else if (KEYWORDS.has(matcher as BasicKeyword)) {
-                return token.type === 'keyword' && token.value === matcher;
+                return token.type === 'keyword' && token.keyword === matcher;
             } else if (matcher === 'intn' || matcher === 'uintn') {
-                return token.type === 'keyword' && Boolean(token.value.match(new RegExp(`^${matcher.slice(1, -1)}\\d+$`)));
+                return token.type === 'keyword' && Boolean(token.keyword.match(new RegExp(`^${matcher.slice(1, -1)}\\d+$`)));
             } else if (matcher.startsWith('identifier ')) {
                 return token.type === 'identifier' && token.name === matcher.slice('identifier '.length);
             } else {
@@ -224,13 +224,13 @@ export class Parser extends BaseParser {
         while (true) {
             if (this.match(['(', '[', '{'])) {
                 let token = this.advance<OpeningBracket>();
-                stack.push(token.value);
+                stack.push(token.symbol);
                 out.push(token);
             } else if (this.match([')', ']', '}'])) {
                 let token = this.advance<ClosingBracket>();
                 let prev = stack.pop();
-                if (prev === undefined || token.value !== BRACKET_PAIRING[prev]) {
-                    this.error(token, 'SyntaxError', `Unmatched '${token.value}'`);
+                if (prev === undefined || token.symbol !== BRACKET_PAIRING[prev]) {
+                    this.error(token, 'SyntaxError', `Unmatched '${token.symbol}'`);
                 }
                 out.push(token);
             } else if (stack.length === 0 && this.match(end)) {
@@ -277,19 +277,18 @@ export class Parser extends BaseParser {
     operator(token: KeywordToken | SymbolToken): Identifier;
     operator(pos: WithPos, op: string): Identifier;
     operator(value: KeywordToken | SymbolToken | WithPos, op?: string): Identifier {
-        if (op !== undefined) {
-            return {
-                pos: resolvePos(value),
-                kind: 'identifier',
-                name: `operator ${op}`,
-            };
-        } else {
-            return {
-                pos: resolvePos(value),
-                kind: 'identifier',
-                name: `operator ${(value as KeywordToken | SymbolToken).value}`,
-            };
+        if (op === undefined) {
+            let token = value as KeywordToken | SymbolToken;
+            op = token.type === 'symbol' ? token.symbol : token.keyword;
         }
+        if (op.match(/^[a-zA-Z0-9]+$/)) {
+            op = ` ${op}`;
+        }
+        return {
+            pos: resolvePos(value),
+            kind: 'identifier',
+            name: `operator${op}`,
+        };
     }
 
     validateArguments(pos: WithPos, params: Parameter[], args: Argument[]): (Expression | undefined)[] {
@@ -307,7 +306,7 @@ export class Parser extends BaseParser {
                 let found = false;
                 for (let i = 0; i < params.length; i++) {
                     let param = params[i];
-                    if (param.name?.name === arg.name.name) {
+                    if (param.name === arg.name.name) {
                         out[i] = arg.value;
                         found = true;
                         break;
@@ -337,7 +336,7 @@ export class Parser extends BaseParser {
 
     inferDeclarationType(pos: WithPos, decl: Type, real: Type): Type {
         switch (decl.type) {
-            case 'auto': {
+            case 'auto':
                 let out = real;
                 if (t.isObject(out)) {
                     if (decl.mut) {
@@ -348,7 +347,6 @@ export class Parser extends BaseParser {
                     }
                 }
                 return out;
-            }
             case 'never':
             case 'void':
             case 'bool':
@@ -356,71 +354,88 @@ export class Parser extends BaseParser {
             case 'uint':
             case 'float16':
             case 'float32':
-            case 'float64': {
+            case 'float64':
                 return decl;
-            } case 'pointer': {
+            case 'pointer':
                 if (real.type !== 'pointer') {
                     return decl;
                 } else {
-                    return t.pointer(this.inferDeclarationType(pos, decl.to, real.to));
+                    return t.pointer(this.inferDeclarationType(pos, decl.to, real.to) as t.HasAddress);
                 }
-            } case 'reference': {
+            case 'reference':
                 if (real.type !== 'reference') {
                     return decl;
                 } else {
                     return t.reference(this.inferDeclarationType(pos, decl.to, real.to) as t.Object);
                 }
-            } case 'array': {
+            case 'array':
                 if (real.type !== 'array') {
                     return decl;
                 } else {
                     return t.array(this.inferDeclarationType(pos, decl.items, real.items) as t.Object, decl.len);
                 }
-            } case 'function': {
+            case 'function':
                 if (real.type !== 'function') {
                     return decl;
                 } else {
                     if (!t.eq(decl, real)) {
-                        this.error(pos, 'TypeError', `Declarations of variables with function types must be specified exactly (may be subject to change in the future)`);
+                        this.error(pos, 'TypeError', `Declaration types of variables with function types must be specified exactly (may be subject to change in the future)`);
                     }
                     return decl;
                 }
-            } case 'struct': {
+            case 'struct':
                 if (real.type !== 'struct') {
                     return decl;
                 } else {
                     if (!t.eq(decl, real)) {
-                        this.error(pos, 'TypeError', `Declarations of variables with structure types must be specified exactly (may be subject to change in the future)`);
+                        this.error(pos, 'TypeError', `Declaration types of variables with structure types must be specified exactly (may be subject to change in the future)`);
                     }
                     return decl;
                 }
-            } case 'union': {
+            case 'union':
                 if (real.type !== 'union') {
                     return decl;
                 } else {
                     if (!t.eq(decl, real)) {
-                        this.error(pos, 'TypeError', `Declarations of variables with union types must be specified exactly (may be subject to change in the future)`);
+                        this.error(pos, 'TypeError', `Declaration types of variables with union types must be specified exactly (may be subject to change in the future)`);
                     }
                     return decl;
                 }
-            } case 'slice': {
+            case 'slice':
                 if (real.type !== 'slice') {
                     return decl;
                 } else {
                     return t.slice(this.inferDeclarationType(pos, decl.items, real.items) as t.Object);
                 }
-            } case 'sum': {
+            case 'sum':
                 if (real.type !== 'sum') {
                     return decl;
                 } else {
                     if (!t.eq(decl, real)) {
-                        this.error(pos, 'TypeError', `Declarations of variables with sum types must be specified exactly (may be subject to change in the future)`);
+                        this.error(pos, 'TypeError', `Declaration types of variables with sum types must be specified exactly (may be subject to change in the future)`);
                     }
                     return decl;
                 }
-            } default: {
+            case 'template':
+                if (real.type !== 'template') {
+                    return decl;
+                } else {
+                    if (!t.eq(decl, real)) {
+                        this.error(pos, 'TypeError', `Declaration types of variables with template types must be specified exactly (may be subject to change in the future)`);
+                    }
+                    return decl;
+                }
+            case 'template-function':
+                if (real.type !== 'template-function') {
+                    return decl;
+                } else {
+                    if (!t.eq(decl, real)) {
+                        this.error(pos, 'TypeError', `Declaration types of variables with template function types must be specified exactly (may be subject to change in the future)`);
+                    }
+                    return decl;
+                }
+            default:
                 assertNever(decl);
-            }
         }
     }
 
@@ -430,39 +445,39 @@ export class Parser extends BaseParser {
         return {type, value};
     }
 
-    instantiateVariableTemplate(pos: Position, value: ir.TemplateVariableDeclaration, templateArgs: Argument[]): ir.VariableDeclaration {
-        let data = this.validateArguments(pos, value.templateParams, templateArgs).map(arg => arg === undefined ? undefined : runConstantExpression(arg));
-        let templateName = `${value.name}<${data.map(arg => arg === undefined ? '' : arg.value.toString()).join(', ')}>`;
-        let possibleOut = value.scope.getDoneTemplateVariable(templateName);
-        if (possibleOut !== undefined) {
-            return possibleOut;
-        }
-        let valueExpr: Expression | undefined = undefined;
-        if (value.varValue !== undefined) {
-            valueExpr = (new Parser(value.varValue, value.scope)).declarationExpression();
-        }
-        let typeExpr = (new Parser(value.varType, value.scope)).prefixExpression();
-        let type = metatypes.readType(runConstantExpression(this.implicitCast(value.name.pos, typeExpr, metatypes.type)));
-        let fixed = this.inferAndFixDeclarationType(pos, type, value);
-        if (!t.isObject(fixed.type)) {
-            this.error(typeExpr, 'TypeError', `Variable type must be an object, not '${t.getKey(type)}'`);
-        }
-        let out: ir.VariableDeclaration = {
-            pos: value.pos,
-            kind: 'variable-declaration',
-            type: fixed.type,
-            scope: value.scope,
-            name: value.name,
-            value: fixed.value,
-            attributes: value.attributes,
-        };
-        value.scope.addDoneTemplateVariable(value.name.name, out);
-        return out;
-    }
+    // instantiateVariableTemplate(pos: Position, value: ir.TemplateVariableDeclaration, templateArgs: Argument[]): ir.VariableDeclaration {
+    //     let data = this.validateArguments(pos, value.templateParams, templateArgs).map(arg => arg === undefined ? undefined : runConstantExpression(arg));
+    //     let templateName = `${value.name}<${data.map(arg => arg === undefined ? '' : arg.value.toString()).join(', ')}>`;
+    //     let possibleOut = value.scope.getDoneTemplateVariable(templateName);
+    //     if (possibleOut !== undefined) {
+    //         return possibleOut;
+    //     }
+    //     let valueExpr: Expression | undefined = undefined;
+    //     if (value.varValue !== undefined) {
+    //         valueExpr = (new Parser(value.varValue, value.scope)).declarationExpression();
+    //     }
+    //     let typeExpr = (new Parser(value.varType, value.scope)).prefixExpression();
+    //     let type = meta.readType(runConstantExpression(this.implicitCast(value.name.pos, typeExpr, meta.type)) as Value<typeof meta.type>);
+    //     let fixed = this.inferAndFixDeclarationType(pos, type, value);
+    //     if (!t.isObject(fixed.type)) {
+    //         this.error(typeExpr, 'TypeError', `Variable type must be an object, not '${t.getKey(type)}'`);
+    //     }
+    //     let out: ir.VariableDeclaration = {
+    //         pos: value.pos,
+    //         kind: 'variable-declaration',
+    //         type: fixed.type,
+    //         scope: value.scope,
+    //         name: value.name,
+    //         value: fixed.value,
+    //         attributes: value.attributes,
+    //     };
+    //     value.scope.addDoneTemplateVariable(value.name.name, out);
+    //     return out;
+    // }
 
-    instantiateFunctionTemplate(pos: Position, func: ir.TemplateFunctionDeclaration, templateArgs: Argument[], args: Argument[] | undefined): ir.FunctionDeclaration {
-        throw new Error(`Cannot instantiate function templates yet`);
-    }
+    // instantiateFunctionTemplate(pos: Position, func: ir.TemplateFunctionDeclaration, templateArgs: Argument[], args: Argument[] | undefined): ir.FunctionDeclaration {
+    //     throw new Error(`Cannot instantiate function templates yet`);
+    // }
 
     callExpression(pos: WithPos, funcValue: Expression, args: Argument[]): ir.Call {
         let func = funcValue.type;
@@ -624,16 +639,16 @@ export class Parser extends BaseParser {
                             value: {
                                 pos: arg.value.pos,
                                 kind: 'value',
-                                type: metatypes.type,
-                                value: metatypes.getTypeValue(arg.value.type),
+                                type: meta.type,
+                                value: meta.writeType(arg.value.type),
                             },
                         };
                     } else {
                         return {
                             pos: arg.pos,
                             kind: 'value',
-                            type: metatypes.type,
-                            value: metatypes.getTypeValue(arg.type),
+                            type: meta.type,
+                            value: meta.writeType(arg.type),
                         };
                     }
                 });
@@ -710,8 +725,8 @@ export class Parser extends BaseParser {
         return {
             pos: token.pos,
             kind: 'value',
-            type: token.value.type,
-            value: token.value,
+            type: token.number.type,
+            value: token.number,
         };
     }
 
@@ -720,8 +735,8 @@ export class Parser extends BaseParser {
         return {
             pos: token.pos,
             kind: 'value',
-            type: token.value.type,
-            value: token.value,
+            type: token.string.type,
+            value: token.string,
         };
     }
 
@@ -883,9 +898,9 @@ export class Parser extends BaseParser {
             case 'reference':
             case 'function':
             case 'array':
-            case 'sum': {
+            case 'sum':
                 return 'never';
-            } case 'struct': {
+            case 'struct':
                 for (let value of type.inheritsFrom) {
                     let out = this._getMember(value.type, member);
                     if (typeof out === 'object') {
@@ -897,22 +912,28 @@ export class Parser extends BaseParser {
                         return value.type;
                     }
                 }
-            } break; case 'union': {
+                return undefined;
+            case 'union':
                 for (let value of type.members) {
                     if (value.name === member) {
                         return value.type;
                     }
                 }
-            } break; case 'slice': {
+                return undefined;
+            case 'slice':
                 switch (member) {
                     case 'ptr':
                         return t.pointer(type.items);
                     case 'len':
                         return t.size;
+                    default:
+                        return undefined;
                 }
-            } break; default: {
+            case 'template':
+            case 'template-function':
+                return 'never';
+            default:
                 assertNever(type);
-            }
         }
     }
 
@@ -928,7 +949,7 @@ export class Parser extends BaseParser {
         return {
             pos: op.pos,
             kind: 'member',
-            op: op.value,
+            op: op.symbol,
             type,
             value,
             member,
@@ -1131,13 +1152,13 @@ export class Parser extends BaseParser {
             }
             let pos = this.getCurrentPosition();
             let typeExpr = this.prefixExpression();
-            let type = metatypes.readType(runConstantExpression(this.implicitCast(typeExpr.pos, typeExpr, metatypes.type)));
+            let type = meta.readType(runConstantExpression(this.implicitCast(typeExpr.pos, typeExpr, meta.type)) as Value<typeof meta.type>);
             if (!t.isObject(type)) {
                 this.error(typeExpr, `TypeError`, `Parameter type must be an object`);
             }
-            let name: Identifier | undefined = undefined;
+            let name: string | undefined = undefined;
             if (this.match('identifier')) {
-                name = this.identifier();
+                name = this.advance<'identifier'>().name;
             }
             let defaultValue: Expression | undefined = undefined;
             if (this.match('=')) {
@@ -1191,7 +1212,7 @@ export class Parser extends BaseParser {
         let attributes = this.attributeList();
         let typeExpr = this.prefixExpression();
         let name = this.identifier();
-        let type = metatypes.readType(runConstantExpression(this.implicitCast(name.pos, typeExpr, metatypes.type)));
+        let type = meta.readType(runConstantExpression(this.implicitCast(name.pos, typeExpr, meta.type)) as Value<typeof meta.type>);
         if (this.match('(')) {
             let openParen = this.advance();
             let prevScope = this.scope;

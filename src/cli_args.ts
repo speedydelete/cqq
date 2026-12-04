@@ -36,17 +36,17 @@ while (i < argv.length) {
     let arg = argv[i];
     if (arg.startsWith('-')) {
         if (arg in ARG_FUNCS) {
-            let value = ARG_FUNCS[arg];
-            while (typeof value === 'string') {
-                value = ARG_FUNCS[value];
+            let func = ARG_FUNCS[arg];
+            while (typeof func === 'string') {
+                func = ARG_FUNCS[func];
             }
-            value();
+            func();
         } else if (arg.slice(0, 2) in INLINE_PARAM_ARG_FUNCS) {
-            let value = INLINE_PARAM_ARG_FUNCS[arg.slice(0, 2)];
-            while (typeof value === 'string') {
-                value = INLINE_PARAM_ARG_FUNCS[value];
+            let func = INLINE_PARAM_ARG_FUNCS[arg.slice(0, 2)];
+            while (typeof func === 'string') {
+                func = INLINE_PARAM_ARG_FUNCS[func];
             }
-            value(arg.slice(2));
+            func(arg.slice(2));
         } else {
             cliError(`Unknown argument: '${arg}'`);
         }
