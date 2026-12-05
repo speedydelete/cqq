@@ -511,31 +511,7 @@ export class Parser extends BaseParser {
     }
 
     callName(pos: WithPos, func: Identifier, args: Argument[]): ir.Call {
-        pos = resolvePos(pos);
-        let overloads = this.scope.get(func.name);
-        if (overloads === undefined) {
-            this.error(func, 'NameError', `Function '${func.name}' is not defined`);
-        }
-        for (let value of overloads) {
-            if (!(value.kind === 'function-declaration' || value.kind === 'template-function-declaration')) {
-                this.error(func, 'TypeError', `Identifier '${func.name}' is not a function`);
-            }
-            try {
-                return this.call(pos, value, args, []);
-            } catch (error) {
-                if (!(error instanceof CQQError)) {
-                    throw error;
-                }
-                continue;
-            }
-        }
-        this.error(pos, 'TypeError', `No overload found for function '${func.name}' with arguments ${args.map(arg => {
-            if (arg.kind === 'keyword-argument') {
-                return `${arg.name} = ${t.toString(arg.value.type)}`;
-            } else {
-                return t.toString(arg.type);
-            }
-        }).join(', ')}`);
+
     }
 
     implicitCast(pos: Position, expr: Expression, to: Type): Expression {
