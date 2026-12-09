@@ -248,6 +248,8 @@ export namespace metatypes {
                         return {
                             pos: INTRINSIC_POS,
                             kind: 'parameter',
+                            attributes: ir.DEFAULT_ATTRIBUTES,
+                            members: {},
                             type,
                             name,
                             defaultValue: undefined,
@@ -615,6 +617,8 @@ export namespace metatypes {
                 throw new Error('Cannot write template type');
             case 'template-function':
                 throw new Error('Cannot write template function type');
+            case 'overload':
+                throw new Error('Cannot write overload type');
             default:
                 assertNever(x);
         }
@@ -683,7 +687,8 @@ export namespace metacode {
 
     export const number_literal_token = t.createStruct([
         base_token,
-        ['value', t.number],
+        // todo: replace with bigint
+        ['value', t.void_],
     ] as const);
 
 }
@@ -696,8 +701,10 @@ export let intrinsics: ir.Block = {
     kind: 'block',
     type: t.never,
     scope,
-    data: [],
+    body: [],
 };
+
+export let globalScope = new ir.Scope(intrinsics.scope);
 
 function identifier(name: string): ir.DeclarationIdentifier {
     let match = name.match(/^([a-zA-Z0-9_]+)(.|::)([a-zA-Z0-9_]+)$/)
@@ -730,19 +737,19 @@ function _createVariableDeclaration<T extends t.Object>(name: string, type: T, v
     return {
         pos: INTRINSIC_POS,
         kind: 'variable-declaration',
+        type,
         scope,
         name: identifier(name),
-        type,
+        attributes: {
+            const: true,
+        },
+        members: {},
         value: {
             pos: INTRINSIC_POS,
             kind: 'value',
             type,
             value,
         },
-        attributes: {
-            const: true,
-        },
-        members: {},
     };
 }
 
@@ -750,7 +757,7 @@ type ParamData<T extends t.Object = t.Object> = [T] | [T, string | undefined] | 
 type ParamDataToParameter<T extends ParamData> = T extends [infer Type extends t.Object] ? (T extends [t.Object, infer Name extends string] ? Parameter<Type, Name> : Parameter<Type, undefined>) : never;
 type ParamDataListToParameters<T extends ParamData[]> = T extends [infer Head extends ParamData, ...infer Tail extends ParamData[]] ? [ParamDataToParameter<Head>, ...ParamDataListToParameters<Tail>] : [];
 
-function _createIntrinsicFunctionDeclaration<Params extends ParamData[], ReturnType extends t.Returnable>(name: string, paramData: Params, returnType: ReturnType, jsFunc: ir.JSFuncForIntrinsicFunctionDeclaration<ParamDataListToParameters<Params>, ReturnType>): ir.IntrinsicFunctionDeclaration {
+function _createIntrinsicFunctionDeclaration<Params extends ParamData[], ReturnType extends t.Returnable>(name: string, paramData: Params, returnType: ReturnType, jsFunc: ir.JSFuncForIntrinsicFunctionDeclaration<ParamDataListToParameters<Params>, ReturnType>, llvmOperator: string): ir.IntrinsicFunctionDeclaration {
     let params = paramData.map((param): Parameter => {
         let defaultValue: ir.Expression | undefined = undefined;
         if (param[2] !== undefined) {
@@ -764,6 +771,8 @@ function _createIntrinsicFunctionDeclaration<Params extends ParamData[], ReturnT
         return {
             pos: INTRINSIC_POS,
             kind: 'parameter',
+            attributes: ir.DEFAULT_ATTRIBUTES,
+            members: {},
             type: param[0],
             name: param[1],
             defaultValue,
@@ -772,49 +781,30 @@ function _createIntrinsicFunctionDeclaration<Params extends ParamData[], ReturnT
     return {
         pos: INTRINSIC_POS,
         kind: 'intrinsic-function-declaration',
+        type: t.function_(returnType, params),
         scope,
         name: identifier(name),
-        type: t.function_(returnType, params),
-        returnType,
-        params,
-        jsFunc,
         attributes: {
             const: true,
         },
         members: {},
+        returnType,
+        params,
+        jsFunc,
+        llvmOperator,
     };
 }
 
-
-function _addDeclaration(name: string, decl: ir.VariableDeclaration | ir.IntrinsicFunctionDeclaration): void {
-    intrinsics.data.push(decl);
-    if (!(name.includes('.') || name.includes('::'))) {
-        if (decl.kind === 'variable-declaration') {
-            scope.addVariable(name, decl);
-        } else {
-            scope.addFunction(name, decl);
-        }
-    }
-    if (decl.name.kind === 'member-identifier') {
-        let valueName = decl.name.value.name;
-        let memberName = decl.name.member.name;
-        let variable = scope.get(valueName);
-        if (variable === undefined) {
-            throw new Error(`Cannot add member '${memberName}' onto nonexistent variable '${valueName}'`);
-        }
-        if (variable.length !== 1) {
-            throw new Error(`Cannot add member '${memberName}' onto overloaded (${variable.length} overloads) variable '${valueName}'`);
-        }
-        variable[0].members[memberName] = decl;
-    }
-}
-
 function addVariable<T extends t.Object>(name: string, type: T, value: Value<T>): void {
-    _addDeclaration(name, _createVariableDeclaration(name, type, value));
+    let decl = _createVariableDeclaration(name, type, value);
+    intrinsics.body.push(decl);
+    scope.add(decl);
 }
 
-function addFunction<Params extends ParamData[], ReturnType extends t.Returnable>(name: string, paramData: Params, returnType: ReturnType, jsFunc: ir.JSFuncForIntrinsicFunctionDeclaration<ParamDataListToParameters<Params>, ReturnType>): void {
-    _addDeclaration(name, _createIntrinsicFunctionDeclaration(name, paramData, returnType, jsFunc));
+function addFunction<Params extends ParamData[], ReturnType extends t.Returnable>(name: string, paramData: Params, returnType: ReturnType, jsFunc: ir.JSFuncForIntrinsicFunctionDeclaration<ParamDataListToParameters<Params>, ReturnType>, llvmOperator: string): void {
+    let decl = _createIntrinsicFunctionDeclaration(name, paramData, returnType, jsFunc, llvmOperator);
+    intrinsics.body.push(decl);
+    scope.add(decl);
 }
 
 
@@ -825,13 +815,8 @@ addVariable('true', t.bool, Value.create(t.bool, true));
 addVariable('never', metatypes.type, metatypes.writeType(t.never));
 addVariable('void', metatypes.type, metatypes.writeType(t.void_));
 addVariable('bool', metatypes.type, metatypes.writeType(t.bool));
-
 addVariable('int', metatypes.type, metatypes.writeType(t.int_));
-addFunction('int.operator<>', [[t.size, 'bits']] as const, metatypes.type, size => metatypes.writeType(t.int(size)));
-
 addVariable('uint', metatypes.type, metatypes.writeType(t.uint_));
-addFunction('uint.operator<>', [[t.size, 'bits']] as const, metatypes.type, size => metatypes.writeType(t.uint(size)));
-
 addVariable('float16', metatypes.type, metatypes.writeType(t.float16));
 addVariable('float32', metatypes.type, metatypes.writeType(t.float32));
 addVariable('float64', metatypes.type, metatypes.writeType(t.float64));
@@ -842,3 +827,6 @@ addVariable('char', metatypes.type, metatypes.writeType(t.char));
 addVariable('string', metatypes.type, metatypes.writeType(t.string));
 
 addVariable('type', metatypes.type, metatypes.writeType(metatypes.type));
+
+
+addVariable('args', t.slice(t.string), Value.create(t.slice(t.string), []));

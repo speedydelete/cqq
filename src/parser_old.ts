@@ -1,5 +1,5 @@
 
-import './globals.d.ts';
+import './globals.js';
 
 import {assertNever, Position, WithPos, resolvePos, ErrorType, CQQError, EOF, PrefixOperator, PostfixOperator, BinaryOperator, SYMBOLS, CQQSymbol, KEYWORDS, BasicKeyword} from './base.js';
 import {ByteArray, EMPTY_BYTE_ARRAY} from './memory.js';

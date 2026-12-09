@@ -1,9 +1,13 @@
 
-import {assertNever, deepCopy, Position, INTRINSIC_POS, EOF, CQQSymbol, Keyword} from './base.js';
+import {addExtension} from 'cbor-x';
+
+import {assertNever, indent, DEEP_COPY_SYMBOL, deepCopy, Position, EOF, CQQSymbol, Keyword} from './base.js';
 import {BitTypeStorageData, cTypeBits, dataLayout, POINTERS, stringToBytes, bytesToString, ByteArray} from './memory.js';
 
 
 export namespace t {
+
+    // base types
 
     export interface Name {
         file: string;
@@ -44,6 +48,48 @@ export namespace t {
             key = `${key} #[value ${type.value.join(', ')}]`;
         }
         return key;
+    }
+
+    // type property setting
+
+    export function setName<T extends Type>(type: T, file: string, name: string): T {
+        let out = deepCopy(type);
+        out.name = {file, name};
+        return out as T;
+    }
+
+    export function setMut<T extends Object>(type: T, mut: boolean): T {
+        let out = deepCopy(type);
+        out.mut = mut;
+        return out;
+    }
+
+    export function setVolatile<T extends Object>(type: T, mut: boolean): T {
+        let out = deepCopy(type);
+        out.mut = mut;
+        return out;
+    }
+
+    export function setValue<T extends Object>(type: T, value: Value<T>): T {
+        let out = deepCopy(type);
+        out.value = value.value;
+        return out;
+    }
+
+    export function mut<T extends Object>(type: T): T {
+        return setMut(type, true);
+    }
+
+    export function const_<T extends Object>(type: T): T {
+        return setMut(type, false);
+    }
+
+    export function volatile<T extends Object>(type: T): T {
+        return setVolatile(type, true);
+    }
+
+    export function nonvolatile<T extends Object>(type: T): T {
+        return setVolatile(type, false);
     }
 
     // primitive types
@@ -190,48 +236,6 @@ export namespace t {
     //     out.templateParam = param;
     //     return out;
     // }
-
-    // type property setting
-
-    export function setName<T extends Type>(type: T, file: string, name: string): T {
-        let out = deepCopy(type);
-        out.name = {file, name};
-        return out as T;
-    }
-
-    export function setMut<T extends Object>(type: T, mut: boolean): T {
-        let out = deepCopy(type);
-        out.mut = mut;
-        return out;
-    }
-
-    export function setVolatile<T extends Object>(type: T, mut: boolean): T {
-        let out = deepCopy(type);
-        out.mut = mut;
-        return out;
-    }
-
-    export function setValue<T extends Object>(type: T, value: Value<T>): T {
-        let out = deepCopy(type);
-        out.value = value.value;
-        return out;
-    }
-
-    export function mut<T extends Object>(type: T): T {
-        return setMut(type, true);
-    }
-
-    export function const_<T extends Object>(type: T): T {
-        return setMut(type, false);
-    }
-
-    export function volatile<T extends Object>(type: T): T {
-        return setVolatile(type, true);
-    }
-
-    export function nonvolatile<T extends Object>(type: T): T {
-        return setVolatile(type, false);
-    }
 
     // non-primitive types
 
@@ -668,6 +672,22 @@ export namespace t {
             decl,
         };
     }
+    
+    export type OverloadType = Object | Function | Template | TemplateFunction;
+
+    export interface Overload extends BaseType<'overload'> {
+        types: OverloadType[];
+    }
+
+    export function overload(types: OverloadType[]): Overload {
+        let key = types.map(x => `#[overload ${getKey(x)}]`).join(' ');
+        return {
+            type: 'overload',
+            _key: key,
+            name: undefined,
+            types,
+        };
+    }
 
     export type Integer = Int | Uint;
     export type Floating = Float16 | Float32 | Float64;
@@ -677,7 +697,7 @@ export namespace t {
     export type PrimitiveObject = Void | Bool | Number | Auto;
 
 
-    export type Derived = Pointer | Reference | Array | Function | Struct | Union | Slice | Sum | Template | TemplateFunction;
+    export type Derived = Pointer | Reference | Array | Function | Struct | Union | Slice | Sum | Template | TemplateFunction | Overload;
     export type DerivedObject = Pointer | Reference | Array | Struct | Union | Slice | Sum;
 
     // Never | Void | Bool | Int | Uint | Float16 | Float32 | Float64 | Auto | Pointer | Reference | Array | Function | Struct | Union | Slice | Sum
@@ -692,10 +712,6 @@ export namespace t {
 
     export function eq(x: Type, y: Type): boolean {
         return getKey(x) === getKey(y);
-    }
-
-    function indent(str: string): string {
-        return str.split('\n').map(line => `    ${line}`).join('\n');
     }
 
     function _paramsToString(params: Parameter[], depth: number): string {
@@ -776,9 +792,12 @@ export namespace t {
                     let decl = type.decl;
                     return `template <${_paramsToString(decl.templateParams, depth)}> ${tokensToRawString(decl.varType)}`;
                 }
-                case 'template-function':
+                case 'template-function': {
                     let decl = type.decl;
                     return `template <${_paramsToString(decl.templateParams, depth)}> ${tokensToRawString(decl.returnType)} (${decl.params.map(tokensToRawString).join(', ')})`;
+                }
+                case 'overload':
+                    return type.types.map(x => `(${_toString(x, depth - 1, false)})`).join(' & ');
                 default:
                     assertNever(type);
             }
@@ -1184,6 +1203,17 @@ export class Value<T extends t.Object = t.Object> {
 
 }
 
+addExtension({
+    Class: Value,
+    tag: 1366413665,
+    encode(value, encode) {
+        return encode([value.type, value.value]);
+    },
+    decode(data: any) {
+        return new Value(data[0], data[1]);
+    },
+});
+
 export type RealValue<T extends t.Object = t.Object> = Value<T>;
 export const RealValue = Value;
 
@@ -1242,7 +1272,7 @@ export interface BaseToken<Type extends string> {
 }
 
 export interface SymbolToken<T extends CQQSymbol = CQQSymbol> extends BaseToken<'symbol'> {
-    symbol: T;
+    value: T;
 }
 
 export interface IdentifierToken extends BaseToken<'identifier'> {
@@ -1250,7 +1280,7 @@ export interface IdentifierToken extends BaseToken<'identifier'> {
 }
 
 export interface KeywordToken<T extends Keyword = Keyword> extends BaseToken<'keyword'> {
-    keyword: T;
+    value: T;
 }
 
 export interface NumberLiteralToken extends BaseToken<'number-literal'> {
@@ -1282,12 +1312,10 @@ export function tokenToString(token: Token | EOF): string {
 }
 
 export function getTokenRaw(token: Token): string {
-    if (token.type === 'symbol') {
-        return token.symbol;
+    if (token.type === 'symbol' || token.type === 'keyword') {
+        return token.value;
     } else if (token.type === 'identifier') {
         return token.name;
-    } else if (token.type === 'keyword') {
-        return token.keyword;
     } else {
         return token.raw;
     }
@@ -1296,7 +1324,6 @@ export function getTokenRaw(token: Token): string {
 export function tokensToRawString(data: Token[]): string {
     return data.map(getTokenRaw).join(' ');
 }
-
 
 
 export namespace ir {
@@ -1319,7 +1346,7 @@ export namespace ir {
     // primary expressions
 
     export interface Reference extends BaseExpression<'reference'> {
-        decl: Declaration;
+        decls: AnyDeclaration[];
     }
 
     export interface Value extends BaseExpression<'value'> {
@@ -1339,22 +1366,18 @@ export namespace ir {
     export interface Call extends BaseExpression<'call'> {
         func: Expression;
         args: (Expression | undefined)[];
+        // only used for disambiguating overloads
+        casts: (Call | undefined)[];
     }
 
     // blocks
 
     export interface Block extends BaseExpression<'block'> {
         scope: Scope;
-        data: Expression[];
+        body: Expression[];
     }
 
     // declarations
-
-    export interface Parameter<Type extends t.Object = t.Object, Name extends string | undefined = string | undefined> extends BaseNode<'parameter'> {
-        type: Type;
-        name: Name;
-        defaultValue: Expression | undefined;
-    }
 
     export interface AttributeData {
         const: boolean;
@@ -1372,11 +1395,29 @@ export namespace ir {
 
     export type DeclarationIdentifier = Identifier | MemberIdentifier;
 
+    export function declIdentifierToString(name: DeclarationIdentifier): string {
+        if (name.kind === 'identifier') {
+            return name.name;
+        } else {
+            return `${name.value.name}${name.op}${name.member.name}`;
+        }
+    }
+
+    export type MemberData = {[key: string]: AnyDeclaration};
+
     export interface BaseDeclaration<Kind extends string> extends BaseExpression<Kind> {
         scope: Scope;
         name: DeclarationIdentifier;
         attributes: AttributeData;
-        members: {[key: string]: AnyDeclaration};
+        members: MemberData;
+    }
+
+    export interface Parameter<Type extends t.Object = t.Object, Name extends string | undefined = string | undefined> extends BaseNode<'parameter'> {
+        attributes: AttributeData;
+        members: MemberData;
+        type: Type;
+        name: Name;
+        defaultValue: Expression | undefined;
     }
 
     export interface VariableDeclaration extends BaseDeclaration<'variable-declaration'> {
@@ -1389,6 +1430,7 @@ export namespace ir {
         templateParams: Parameter[];
         varType: Token[];
         varValue: Token[] | undefined;
+        instantiations: Map<string, VariableDeclaration>;
     }
 
     export type AnyVariableDeclaration = VariableDeclaration | TemplateVariableDeclaration;
@@ -1397,7 +1439,7 @@ export namespace ir {
         type: t.Function;
         returnType: t.Returnable;
         params: Parameter[];
-        data: Expression[];
+        body: Expression[];
     }
 
     export interface TemplateFunctionDeclaration extends BaseDeclaration<'template-function-declaration'> {
@@ -1405,7 +1447,8 @@ export namespace ir {
         templateParams: Parameter[];
         returnType: Token[];
         params: Token[][];
-        value: Token[];
+        body: Token[];
+        instantiations: Map<string, FunctionDeclaration>;
     }
 
     export type JSValuesOfParameterList<T extends Parameter[]> = T extends [infer Head extends Parameter, ...infer Tail extends Parameter[]] ? [JSValueOfType<Head['type']>, ...JSValuesOfParameterList<Tail>] : [];
@@ -1417,6 +1460,7 @@ export namespace ir {
         returnType: ReturnType;
         params: Params;
         jsFunc: JSFuncForIntrinsicFunctionDeclaration<Params, ReturnType>;
+        llvmOperator: string;
     }
 
     export type AnyFunctionDeclaration = FunctionDeclaration | TemplateFunctionDeclaration | IntrinsicFunctionDeclaration;
@@ -1424,6 +1468,14 @@ export namespace ir {
     export type Declaration = VariableDeclaration | FunctionDeclaration | IntrinsicFunctionDeclaration;
     export type TemplateDeclaration = TemplateVariableDeclaration | TemplateFunctionDeclaration;
     export type AnyDeclaration = Declaration | TemplateDeclaration;
+
+    export function isTemplate(decl: AnyDeclaration): decl is TemplateDeclaration {
+        return decl.kind === 'template-variable-declaration' || decl.kind === 'template-function-declaration';
+    }
+
+    export function isFunction(decl: AnyDeclaration): decl is AnyFunctionDeclaration {
+        return decl.kind === 'function-declaration' || decl.kind === 'template-function-declaration' || decl.kind === 'intrinsic-function-declaration';
+    }
 
     // control flow
 
@@ -1434,18 +1486,18 @@ export namespace ir {
     }
 
     export interface Loop extends BaseExpression<'loop'> {
-        data: Block;
+        body: Block;
     }
 
     export interface While extends BaseExpression<'while'> {
         condition: Expression;
-        data: Block;
+        body: Block;
     }
 
     export interface ForIn extends BaseExpression<'for-in'> {
         variable: VariableDeclaration;
         iterator: Expression;
-        data: Block;
+        body: Block;
     }
 
     export interface Break extends BaseExpression<'break'> {
@@ -1457,7 +1509,7 @@ export namespace ir {
     }
 
     export interface Return extends BaseExpression<'return'> {
-        value: (Omit<Expression, 'type'> & {type: t.Returnable}) | undefined;
+        value: Expression | undefined;
     }
 
     // used while parsing but not in the main tree
@@ -1471,9 +1523,16 @@ export namespace ir {
 
     // combined types
 
+    export interface Module extends BaseNode<'module'> {
+        path: string;
+        scope: Scope;
+        body: Expression[];
+        exports: AnyDeclaration[];
+    }
+
     export type Expression = Reference | Value | Member | Call | Block | AnyDeclaration | If | Loop | While | ForIn | Break | Continue | Return;
 
-    export type Node = Identifier | Expression | Parameter | MemberIdentifier | KeywordArgument;
+    export type Node = Identifier | Expression | Parameter | MemberIdentifier | KeywordArgument | Module;
 
     // scopes
 
@@ -1483,83 +1542,111 @@ export namespace ir {
 
         parent: Scope | undefined;
         variables: Map<string, AnyVariableDeclaration[]>;
-        doneTemplateVariables: Map<string, VariableDeclaration>;
         functions: Map<string, AnyFunctionDeclaration[]>;
-        doneTemplateFunctions: Map<string, FunctionDeclaration>;
 
         constructor(parent?: Scope) {
             this.parent = parent;
             this.variables = new Map();
-            this.doneTemplateVariables = new Map();
             this.functions = new Map();
-            this.doneTemplateFunctions = new Map();
+        }
+
+        [DEEP_COPY_SYMBOL](): Scope {
+            let out = new Scope(this.parent);
+            out.variables = deepCopy(this.variables);
+            out.functions = deepCopy(this.functions);
+            return out;
         }
 
         get(name: string): ScopeDeclarationData | undefined {
-            let decl: ScopeDeclarationData | undefined = this.variables.get(name);
-            if (decl !== undefined) {
-                return decl;
-            }
-            decl = this.functions.get(name);
-            if (decl !== undefined) {
-                return decl;
-            }
-            if (this.parent) {
-                return this.parent.get(name);
+            let decls = this.variables.get(name);
+            if (decls !== undefined) {
+                let scope = this.parent;
+                while (scope) {
+                    let data = scope.variables.get(name);
+                    if (data !== undefined) {
+                        decls.push(...data);
+                    }
+                    scope = scope.parent;
+                }
+                return decls;
             } else {
-                return undefined;
+                let decls = this.functions.get(name);
+                if (decls !== undefined) {
+                    let scope = this.parent;
+                    while (scope) {
+                        let data = scope.functions.get(name);
+                        if (data !== undefined) {
+                            decls.push(...data);
+                        }
+                        scope = scope.parent;
+                    }
+                    return decls;
+                }
+                if (this.parent) {
+                    return this.parent.get(name);
+                } else {
+                    return undefined;
+                }
             }
         }
 
-        addVariable(name: string, decl: AnyVariableDeclaration): void {
-            let old = this.variables.get(name);
-            if (old !== undefined) {
-                old.push(decl);
+        add(decl: AnyDeclaration): void {
+            let name = decl.name;
+            let key = declIdentifierToString(decl.name);
+            if (name.kind === 'identifier') {
+                key = name.name;
             } else {
-                this.variables.set(name, [decl]);
+                let valueName = name.value.name;
+                let memberName = name.member.name;
+                let variable = this.get(valueName);
+                if (variable === undefined) {
+                    throw new Error(`Cannot add member '${memberName}' onto nonexistent variable '${valueName}'`);
+                }
+                if (variable.length !== 1) {
+                    throw new Error(`Cannot add member '${memberName}' onto overloaded (${variable.length} overloads) variable '${valueName}'`);
+                }
+                variable[0].members[memberName] = decl;
             }
-        }
-
-        addFunction(name: string, decl: AnyFunctionDeclaration): void {
-            let old = this.functions.get(name);
-            if (old !== undefined) {
-                old.push(decl);
+            let oldVar = this.variables.get(key);
+            if (oldVar !== undefined) {
+                if (decl.kind === 'variable-declaration' || decl.kind === 'template-variable-declaration') {
+                    oldVar.push(decl);
+                } else {
+                    throw new Error(`Cannot redeclare '${key}' as a function when it was already declared as a variable`);
+                }
+                return;
+            }
+            let oldFunc = this.functions.get(key);
+            if (oldFunc !== undefined) {
+                if (decl.kind === 'function-declaration' || decl.kind === 'template-function-declaration' || decl.kind === 'intrinsic-function-declaration') {
+                    oldFunc.push(decl);
+                } else {
+                    throw new Error(`Cannot redeclare '${key}' as a variable when it was already declared as a function`);
+                }
+                return;
+            }
+            if (decl.kind === 'variable-declaration' || decl.kind === 'template-variable-declaration') {
+                this.variables.set(key, [decl]);
             } else {
-                this.functions.set(name, [decl]);
+                this.functions.set(key, [decl]);
             }
-        }
-
-        getDoneTemplateVariable(name: string): VariableDeclaration | undefined {
-            let decl = this.doneTemplateVariables.get(name);
-            if (decl) {
-                return decl;
-            } else if (this.parent) {
-                return this.parent.getDoneTemplateVariable(name);
-            } else {
-                return undefined;
-            }
-        }
-
-        addDoneTemplateVariable(name: string, decl: VariableDeclaration): void {
-            this.doneTemplateVariables.set(name, decl);
-        }
-
-        getDoneTemplateFunction(name: string): FunctionDeclaration | undefined {
-            let value = this.doneTemplateFunctions.get(name);
-            if (value) {
-                return value;
-            } else if (this.parent) {
-                return this.parent.getDoneTemplateFunction(name);
-            } else {
-                return undefined;
-            }
-        }
-
-        addDoneTemplateFunction(name: string, decl: FunctionDeclaration): void {
-            this.doneTemplateFunctions.set(name, decl);
         }
 
     }
+
+    addExtension({
+        Class: Scope,
+        tag: 1366413666,
+        encode(scope, encode) {
+            return encode([scope.parent, scope.variables, scope.functions]);
+        },
+        decode(data: any) {
+            let out = new Scope(data[0]);
+            out.variables = data[1];
+            out.functions = data[2];
+            return out;
+        },
+    });
 
 }
 

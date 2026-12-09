@@ -4,11 +4,6 @@ import './globals.d.ts';
 import * as path from 'node:path';
 
 
-export function assertNever(value: never): never {
-    throw new Error(`Unreachable code reached`);
-}
-
-
 // TypeScript IntelliSense for Web is stupid sometimes
 // @ts-ignore
 export const BASE_INTERNAL_PATH = path.normalize(import.meta.dirname);
@@ -17,6 +12,23 @@ export function getInternalPath(...parts: string[]): string {
     return path.normalize(path.join(BASE_INTERNAL_PATH, ...parts));
 }
 
+export function assert(condition: unknown, msg?: string): asserts condition {
+    if (!condition) {
+        if (msg === undefined) {
+            throw new Error(`Assertion failed`);
+        } else {
+            throw new Error(`Assertion failed: ${msg}`);
+        }
+    }
+}
+
+export function assertNever(value: never): never {
+    throw new Error(`Unreachable code reached`);
+}
+
+export function indent(str: string): string {
+    return str.split('\n').map(line => `    ${line}`).join('\n');
+}
 
 export const DEEP_COPY_SYMBOL = Symbol('DEEP_COPY_SYMBOL');
 
@@ -165,7 +177,7 @@ export const PREFIX_OPERATORS = new Set([
     // types
     'mut', 'volatile',
     // general
-    'decltype', 'typeof',
+    'decltype', 'typeof', 'declinfo',
 ] as const);
 export type PrefixOperator = typeof PREFIX_OPERATORS extends Set<infer T> ? T : never;
 
@@ -202,7 +214,7 @@ export const OPERATORS = new Set([
         // types
         'mut', 'volatile',
         // general
-        'decltype', 'typeof',
+        'decltype', 'typeof', 'declinfo',
     // postfix unary
         // types
         'mut', 'volatile', '*', '&', '?',
@@ -219,7 +231,7 @@ export const OPERATORS = new Set([
         '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=',
     // other
         // postfix
-        '[]', '()',
+        '[]', '()', '<>',
 ] as const);
 
 export type Operator = typeof OPERATORS extends Set<infer T> ? T : never;

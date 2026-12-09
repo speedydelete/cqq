@@ -1,6 +1,8 @@
 
 import {execSync} from 'node:child_process';
 
+import {addExtension} from 'cbor-x';
+
 import {getInternalPath, DEEP_COPY_SYMBOL} from './base.js';
 
 
@@ -592,6 +594,17 @@ export class ByteArray {
 }
 
 export const EMPTY_BYTE_ARRAY = new ByteArray(new ArrayBuffer(0), 0, 0);
+
+addExtension({
+    Class: ByteArray,
+    tag: 1366413664,
+    encode(array, encode) {
+        return encode(array.buffer);
+    },
+    decode(data: any) {
+        return new ByteArray(data);
+    },
+});
 
 
 export class Region {
